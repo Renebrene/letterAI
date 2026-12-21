@@ -299,3 +299,18 @@ def recent_messages(folder: str = "", q: str = "", limit: int = 30) -> list[dict
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [dict(row) for row in rows]
+
+
+def message_detail(message_id: int) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        data["attachments"] = [
+            dict(att) for att in conn.execute(
+                "SELECT id, filename, content_type, size_bytes, storage_path, skipped "
+                "FROM attachments WHERE message_id=? ORDER BY id", (message_id,)
+            ).fetchall()
+        ]
+    return data

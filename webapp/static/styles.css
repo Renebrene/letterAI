@@ -1133,3 +1133,68 @@ pre.email-body {
   .archive-msg-date { grid-area: date; }
   .archive-msg-snippet { display: none; }
 }
+
+/* ---------- «Архив»: просмотр письма ---------- */
+.archive-detail {
+  position: fixed;
+  inset: 8vh 6vw 8vh 6vw;
+  z-index: 90;
+  overflow: auto;
+  padding: 18px 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+}
+.archive-detail[hidden] { display: none; }
+.archive-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+.archive-detail-head h2 { margin: 0 0 6px; font-size: 17px; }
+.archive-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--text);
+}
+.archive-detail-meta.muted { color: var(--muted); margin-top: 4px; }
+.archive-detail-body {
+  margin: 12px 0;
+  padding: 12px;
+  max-height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  font-family: var(--font);
+  font-size: 13px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.archive-att-list { margin-top: 10px; }
+.archive-att-list h3 { font-size: 14px; margin: 0 0 6px; }
+.archive-att {
+  display: grid;
+  grid-template-columns: minmax(160px, 2fr) 1fr 90px 140px;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.archive-att.skipped { opacity: 0.7; border-style: dashed; }
+.archive-att-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-att-type { color: var(--muted); }
+.archive-att-size { text-align: right; font-variant-numeric: tabular-nums; }
+.archive-att-state { color: var(--muted); text-align: right; }
+.archive-detail-path { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.archive-detail-path code { background: var(--gray-bg); padding: 1px 6px; border-radius: 4px; }
+.archive-msg { cursor: pointer; }
+.archive-msg:hover { background: var(--panel-soft); }

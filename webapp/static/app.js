@@ -28,7 +28,7 @@ const state = {
   news: { items: [], total: 0, data: null, loaded: false, loading: false, limit: 50, sort: 'new', q: '', requestId: 0 },
   senders: { items: [], data: null, loaded: false, loading: false, q: '', domains: null, requestId: 0 },
   archive: {
-    status: null, loaded: false, folder: '', messages: null,
+    status: null, loaded: false, folder: '', messages: null, detail: null,
     filters: { class: '', onlyErrors: false, hideEmpty: true },
   },
   sync: { running: false, status: null },
@@ -2156,9 +2156,9 @@ function renderArchive(status) {
     const fDone = Number(folder.downloaded || 0);
     const fPercent = fTotal ? Math.min(100, Math.round((fDone / fTotal) * 100))
       : (folder.status === 'done' ? 100 : 0);
-    const statusLabel = {
-      done: '✓ готово', error: '⚠ ошибка', pending: '… в работе',
-    }[folder.status] || folder.status;
+    const statusLabel = folder.status === 'done' ? '✓ готово'
+      : folder.status === 'error' ? '⚠ ошибка'
+        : status.running ? '… качается' : 'в очереди';
     const title = folder.error
       ? `title="${String(folder.error).replace(/"/g, '&quot;')}"` : '';
     const selected = state.archive.folder === folder.name ? ' selected' : '';
@@ -2215,7 +2215,7 @@ function renderArchivePreview() {
     return `<div class="archive-preview">${head}<div class="loading-line">Пока ничего не скачано</div></div>`;
   }
   const rows = items.map((item) => `
-    <div class="archive-msg" title="${(item.raw_path || '').replace(/"/g, '&quot;')}">
+    <div class="archive-msg" data-id="${item.id}" title="${(item.raw_path || '').replace(/"/g, '&quot;')}">
       <span class="archive-msg-date">${String(item.date_iso || '').slice(0, 16).replace('T', ' ')}</span>
       <span class="archive-msg-from">${item.from_name || item.from_email || ''}</span>
       <span class="archive-msg-subject">${item.subject || '(без темы)'}</span>
@@ -2224,6 +2224,64 @@ function renderArchivePreview() {
       <span class="archive-msg-size">${fmtBytes(item.size_bytes)}</span>
     </div>`).join('');
   return `<div class="archive-preview">${head}<div class="archive-preview-list">${rows}</div></div>`;
+}
+
+async function openArchiveMessage(id) {
+  const box = $('#archive-detail');
+  if (!box) return;
+  box.hidden = false;
+  box.innerHTML = '<div class="loading-line"><span class="spinner"></span>Загружаю письмо…</div>';
+  try {
+    const data = await api(`/api/archive/message/${id}`);
+    state.archive.detail = data;
+    renderArchiveDetail(data);
+  } catch (error) {
+    box.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠</div>
+      <h2>Письмо не открылось</h2><p>${error.message || error}</p></div>
+      <button class="btn btn-sm archive-detail-close" type="button">Закрыть</button>`;
+  }
+}
+
+function renderArchiveDetail(item) {
+  const box = $('#archive-detail');
+  if (!box || !item) return;
+  const attachments = (item.attachments || []).map((att) => `
+    <div class="archive-att ${att.skipped ? 'skipped' : ''}">
+      <span class="archive-att-name">${att.filename || 'файл'}</span>
+      <span class="archive-att-type">${att.content_type || ''}</span>
+      <span class="archive-att-size">${fmtBytes(att.size_bytes)}</span>
+      <span class="archive-att-state">${att.skipped ? 'только метаданные' : (att.storage_path ? 'на диске' : '—')}</span>
+    </div>`).join('');
+  box.innerHTML = `
+    <div class="archive-detail-head">
+      <div>
+        <h2>${item.subject || '(без темы)'}</h2>
+        <div class="archive-detail-meta">
+          <span>${item.from_name || ''} &lt;${item.from_email || ''}&gt;</span>
+          <span>${String(item.date_iso || '').slice(0, 16).replace('T', ' ')}</span>
+          <span class="archive-msg-state ${item.content_state}">${ARCHIVE_CONTENT_LABELS[item.content_state] || item.content_state}</span>
+          <span>${fmtBytes(item.size_bytes)}</span>
+        </div>
+        <div class="archive-detail-meta muted">
+          <span>Папка: ${item.folder} · UID ${item.uid}</span>
+          ${item.to_addrs ? `<span>Кому: ${item.to_addrs}</span>` : ''}
+          ${item.cc_addrs ? `<span>Копия: ${item.cc_addrs}</span>` : ''}
+        </div>
+      </div>
+      <button class="btn btn-sm archive-detail-close" type="button">Закрыть</button>
+    </div>
+    <pre class="archive-detail-body">${(item.body_text || '(текст не скачан)')}</pre>
+    ${attachments ? `<div class="archive-att-list"><h3>Вложения <span class="count">${item.attachments.length}</span></h3>${attachments}</div>` : ''}
+    <div class="archive-detail-path">Сырьё: <code>${item.raw_path || '—'}</code></div>`;
+}
+
+function closeArchiveDetail() {
+  const box = $('#archive-detail');
+  if (box) {
+    box.hidden = true;
+    box.innerHTML = '';
+  }
+  state.archive.detail = null;
 }
 
 async function loadArchiveMessages() {
@@ -2910,6 +2968,11 @@ function bindEvents() {
         loadArchiveMessages();
         return;
       }
+      const msgRow = event.target.closest('.archive-msg[data-id]');
+      if (msgRow) {
+        openArchiveMessage(Number(msgRow.dataset.id));
+        return;
+      }
       const row = event.target.closest('.archive-folder[data-folder]');
       if (row) {
         state.archive.folder = row.dataset.folder === state.archive.folder ? '' : row.dataset.folder;
@@ -2917,6 +2980,15 @@ function bindEvents() {
       }
     });
   }
+  const archiveDetail = $('#archive-detail');
+  if (archiveDetail) {
+    archiveDetail.addEventListener('click', (event) => {
+      if (event.target.closest('.archive-detail-close')) closeArchiveDetail();
+    });
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeArchiveDetail();
+  });
 }
 
 async function init() {
