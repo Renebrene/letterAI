@@ -569,6 +569,104 @@ def auto_start() -> dict:
     return start(force=True)
 
 
+# ---------- проход 3: докачка крупных писем целиком ----------
+
+def _backfill_run() -> None:
+    """Докачивает крупные письма полностью (.eml + вложения), по одному."""
+    attempts: dict[int, int] = {}
+    try:
+        db.init_db()
+    except Exception as exc:
+        _set(running=False, phase="error", error=f"База недоступна: {exc}",
+             finished_at=_now())
+        return
+    _set(running=True, phase="backfill", error=None, started_at=_now(),
+         finished_at=None, processed=0, created=0, errors=0,
+         attachments=0, attachment_bytes=0,
+         message="Докачка крупных писем целиком…")
+    _publish()
+    folder_classes = {f["name"]: f["folder_class"] for f in db.folders_list()}
+    try:
+        while not _stop.is_set():
+            rows = [r for r in db.partial_messages()
+                    if attempts.get(r["id"], 0) < config.MAX_FOLDER_ATTEMPTS]
+            if not rows:
+                break
+            try:
+                with connect() as mb:
+                    _set_socket_timeout(mb)
+                    current_folder = None
+                    for row in rows:
+                        if _stop.is_set():
+                            break
+                        if row["folder"] != current_folder:
+                            mb.folder.set(row["folder"], readonly=True)
+                            current_folder = row["folder"]
+                        try:
+                            got = False
+                            for msg in mb.fetch(AND(uid=str(row["uid"])), mark_seen=False):
+                                got = True
+                                att_count, att_bytes = _store_full(
+                                    msg, row["folder"],
+                                    folder_classes.get(row["folder"], "other"))
+                                with _status_lock:
+                                    _status["processed"] += 1
+                                    _status["attachments"] += att_count
+                                    _status["attachment_bytes"] += att_bytes
+                            if not got:
+                                # письма уже нет на сервере — больше не ждём
+                                db.update_message_content(row["id"], content_state="missing")
+                            # усечённую копию больше не храним
+                            partial = (config.RAW_DIR / _folder_safe(row["folder"])
+                                       / f"{row['uid']}.partial.eml")
+                            if partial.exists():
+                                partial.unlink()
+                        except Exception as exc:
+                            attempts[row["id"]] = attempts.get(row["id"], 0) + 1
+                            with _status_lock:
+                                _status["errors"] += 1
+                            print(f"[archive] докачка uid={row['uid']} "
+                                  f"в {row['folder']}: {type(exc).__name__}: {exc}",
+                                  flush=True)
+                            raise  # обрыв связи — переподключение
+                        _set(message=f"докачка: {row['folder']} uid={row['uid']} "
+                                     f"({_status['processed']} готово)")
+                        _publish()
+                        time.sleep(config.BATCH_PAUSE_SEC)
+            except Exception as exc:
+                _set(phase="backfill", error=str(exc),
+                     message=f"Связь прервана ({exc}); повтор…")
+                if _stop.wait(config.RETRY_PAUSE_SEC):
+                    break
+                continue
+        if _stop.is_set():
+            _set(running=False, phase="idle", message="Остановлено вручную",
+                 finished_at=_now())
+        else:
+            left = len(db.partial_messages())
+            db.state_set("attachments_backfill_done", "1" if not left else "0")
+            _set(running=False, phase="done", error=None,
+                 message=f"Докачка завершена; осталось усечённых: {left}",
+                 finished_at=_now())
+    finally:
+        _publish()
+
+
+def backfill_start() -> dict:
+    """Запускает докачку крупных писем целиком (вложения)."""
+    global _thread
+    if not config.ARCHIVE_ROOT.exists():
+        return {"ok": False, "message": f"Диск не смонтирован: {config.ARCHIVE_ROOT}"}
+    with _sync_lock:
+        if _thread and _thread.is_alive():
+            return {"ok": False, "message": "Загрузка уже идёт"}
+        _stop.clear()
+        _thread = threading.Thread(target=_backfill_run, name="archive-backfill",
+                                   daemon=True)
+        _thread.start()
+    return {"ok": True, "message": "Докачка вложений запущена"}
+
+
 def stop() -> dict:
     _stop.set()
     _set(message="Останавливаю…")

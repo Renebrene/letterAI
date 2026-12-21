@@ -28,7 +28,7 @@ const state = {
   news: { items: [], total: 0, data: null, loaded: false, loading: false, limit: 50, sort: 'new', q: '', requestId: 0 },
   senders: { items: [], data: null, loaded: false, loading: false, q: '', domains: null, requestId: 0 },
   archive: {
-    status: null, loaded: false, folder: '', messages: null, detail: null,
+    status: null, loaded: false, folder: '', q: '', messages: null, detail: null,
     filters: { class: '', onlyErrors: false, hideEmpty: true },
   },
   sync: { running: false, status: null },
@@ -1991,7 +1991,7 @@ function collectUiState() {
     },
     reminders: { days: state.reminders.days, q: state.reminders.q || '' },
     threads: { q: state.threads.q },
-    archive: { ...state.archive.filters },
+    archive: { ...state.archive.filters, q: state.archive.q || '' },
   };
 }
 
@@ -2059,6 +2059,7 @@ function applySavedUiState(saved) {
     if (typeof archive.class === 'string') state.archive.filters.class = archive.class;
     state.archive.filters.onlyErrors = Boolean(archive.onlyErrors);
     state.archive.filters.hideEmpty = archive.hideEmpty !== false;
+    if (typeof archive.q === 'string') state.archive.q = archive.q;
     const cls = $('#archive-filter-class');
     if (cls) cls.value = state.archive.filters.class;
     const onlyErrors = $('#archive-filter-errors');
@@ -2134,10 +2135,17 @@ function renderArchive(status) {
 
   $('#archive-start').hidden = Boolean(status.running);
   $('#archive-stop').hidden = !status.running;
+  const backfillBtn = $('#archive-backfill');
+  if (backfillBtn) {
+    const pendingFull = Number(content.text || 0);
+    backfillBtn.hidden = Boolean(status.running) || !pendingFull;
+    backfillBtn.textContent = `Докачать вложения (${pendingFull})`;
+  }
 
   const phaseLabel = {
     idle: 'остановлено', scan: 'сканирование папок', headers: 'заголовки',
-    text: 'тексты', sync: 'загрузка', done: 'готово', error: 'ошибка',
+    text: 'тексты', backfill: 'докачка вложений', sync: 'загрузка',
+    done: 'готово', error: 'ошибка',
   }[status.phase] || status.phase;
 
   const chips = [
@@ -2199,7 +2207,7 @@ function renderArchive(status) {
     ${renderArchivePreview()}`;
 }
 
-const ARCHIVE_CONTENT_LABELS = { headers: 'заголовки', text: 'текст', full: 'полное' };
+const ARCHIVE_CONTENT_LABELS = { headers: 'заголовки', text: 'текст', full: 'полное', missing: 'нет на сервере' };
 
 function renderArchivePreview() {
   if (!state.archive.messages) {
@@ -2286,8 +2294,9 @@ function closeArchiveDetail() {
 
 async function loadArchiveMessages() {
   const folder = state.archive.folder || '';
+  const q = state.archive.q || '';
   try {
-    const data = await api(`/api/archive/messages?folder=${encodeURIComponent(folder)}&limit=30`);
+    const data = await api(`/api/archive/messages?folder=${encodeURIComponent(folder)}&q=${encodeURIComponent(q)}&limit=30`);
     state.archive.messages = data.items || [];
   } catch (error) {
     state.archive.messages = [];
@@ -2358,7 +2367,7 @@ const SEARCH_PLACEHOLDERS = {
   news: 'Поиск по новостям…',
   digest: 'Поиск по выжимке дня…',
   reminders: 'Поиск по напоминаниям…',
-  archive: 'Поиск по архиву появится после обработки…',
+  archive: 'Поиск по скачанному архиву: тема, адрес, текст…',
 };
 
 function searchQueryFor(view) {
@@ -2367,7 +2376,7 @@ function searchQueryFor(view) {
   if (view === 'news') return state.news.q || '';
   if (view === 'digest') return state.digest.q || '';
   if (view === 'reminders') return state.reminders.q || '';
-  if (view === 'archive') return '';
+  if (view === 'archive') return state.archive.q || '';
   return state.filters.q || '';
 }
 
@@ -2687,7 +2696,12 @@ function bindEvents() {
         scheduleUiStateSave();
         return;
       }
-      if (state.view === 'archive') return;
+      if (state.view === 'archive') {
+        state.archive.q = typed.trim();
+        loadArchiveMessages();
+        scheduleUiStateSave();
+        return;
+      }
       readFilters();
       loadEmails(true);
     }, 300);
@@ -2943,6 +2957,7 @@ function bindEvents() {
   $('#sync-btn').addEventListener('click', triggerSync);
   $('#notify-btn').addEventListener('click', toggleNotifications);
   $('#archive-start').addEventListener('click', () => archiveAction('/api/archive/sync', 'Загрузка запущена'));
+  $('#archive-backfill').addEventListener('click', () => archiveAction('/api/archive/backfill', 'Докачка запущена'));
   $('#archive-stop').addEventListener('click', () => archiveAction('/api/archive/stop', 'Остановка запрошена'));
   const archiveApplyFilters = () => {
     const cls = $('#archive-filter-class');

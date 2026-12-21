@@ -35,6 +35,12 @@ def message(message_id: int):
     return data
 
 
+@router.post("/backfill")
+def backfill():
+    """Докачка крупных писем целиком (с вложениями) по кнопке."""
+    return sync.backfill_start()
+
+
 @router.post("/stop")
 def stop_sync():
     """Остановка загрузки: обработанные пачки не потеряются."""

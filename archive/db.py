@@ -301,6 +301,17 @@ def recent_messages(folder: str = "", q: str = "", limit: int = 30) -> list[dict
     return [dict(row) for row in rows]
 
 
+def partial_messages(limit: int = 1000) -> list[dict]:
+    """Крупные письма, у которых скачан только текст (вложения ждут докачки)."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, folder, uid, size_bytes FROM messages "
+            "WHERE content_state='text' ORDER BY size_bytes ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def message_detail(message_id: int) -> dict | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
