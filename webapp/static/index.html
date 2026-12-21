@@ -56,6 +56,9 @@
     <button class="tab" data-view="threads" type="button">
       Цепочки <span id="tab-threads-count" class="tab-count"></span>
     </button>
+    <button class="tab" data-view="archive" type="button" title="Полная загрузка почты Mail.ru на диск: все папки за всю историю">
+      Архив <span id="tab-archive-count" class="tab-count"></span>
+    </button>
     <div class="tabs-spacer"></div>
     <div id="ollama-status" class="ollama-status" title="Локальная модель Ollama"></div>
   </nav>
@@ -139,6 +142,22 @@
       </div>
       <div id="threads-list" class="threads-list"></div>
       <div id="threads-footer" class="list-footer"></div>
+    </section>
+
+    <section id="view-archive" class="view view-scroll" hidden>
+      <div class="section-head digest-section-head">
+        <div>
+          <h2>Архив</h2>
+          <p>Полная загрузка почты Mail.ru на диск: все папки без ограничения даты, сырьё .eml и вложения (до&nbsp;15&nbsp;МБ отдельными файлами). Загрузку можно останавливать и продолжать — прогресс сохраняется.</p>
+        </div>
+        <div class="segmented" id="archive-actions">
+          <button class="seg" id="archive-start" type="button" hidden>Загрузить</button>
+          <button class="seg" id="archive-stop" type="button" hidden>Остановить</button>
+        </div>
+      </div>
+      <div id="archive-status" class="archive-status">
+        <div class="loading-line"><span class="spinner"></span>Проверяю состояние архива…</div>
+      </div>
     </section>
   </main>
 
@@ -240,6 +259,27 @@
         <button class="seg active" data-days="30" type="button">30 дней</button>
         <button class="seg" data-days="90" type="button">90 дней</button>
         <button class="seg" data-days="365" type="button">Год</button>
+      </div>
+    </div>
+
+    <div class="footer-block" data-for="archive">
+      <div class="filter-grid">
+        <select id="archive-filter-class" title="Класс папки">
+          <option value="">Все папки</option>
+          <option value="inbox">Входящие</option>
+          <option value="inbox-sub">Входящие/подпапки</option>
+          <option value="sent">Отправленные</option>
+          <option value="screens">Экраны</option>
+          <option value="spam">Спам</option>
+          <option value="trash">Корзина</option>
+          <option value="drafts">Черновики</option>
+          <option value="other">Прочее</option>
+        </select>
+      </div>
+      <div class="filter-checks">
+        <label><input type="checkbox" id="archive-filter-errors"> Только с ошибками</label>
+        <label><input type="checkbox" id="archive-filter-empty" checked> Скрыть пустые</label>
+        <button id="archive-refresh" class="btn btn-ghost btn-sm" type="button">Обновить</button>
       </div>
     </div>
   </footer>

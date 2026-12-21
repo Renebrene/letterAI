@@ -17,6 +17,9 @@ from . import analyzer, config, db, digest, events, linkcheck
 from . import imap_sync
 from .workers import workers
 
+from archive import api as archive_api
+from archive import sync as archive_sync
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -33,11 +36,17 @@ async def lifespan(app: FastAPI):
             flush=True,
         )
     workers.start()
+    # модуль «Архив»: возобновляет незавершённую полную загрузку почты
+    archive_result = archive_sync.auto_start()
+    if archive_result.get("ok"):
+        print(f"[archive] {archive_result['message']}", flush=True)
     yield
+    archive_sync.stop()
     workers.stop()
 
 
 app = FastAPI(title="letterAI", version="1.0.0", lifespan=lifespan)
+app.include_router(archive_api.router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

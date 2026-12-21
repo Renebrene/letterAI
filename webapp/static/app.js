@@ -27,6 +27,10 @@ const state = {
   },
   news: { items: [], total: 0, data: null, loaded: false, loading: false, limit: 50, sort: 'new', q: '', requestId: 0 },
   senders: { items: [], data: null, loaded: false, loading: false, q: '', domains: null, requestId: 0 },
+  archive: {
+    status: null, loaded: false, folder: '', messages: null,
+    filters: { class: '', onlyErrors: false, hideEmpty: true },
+  },
   sync: { running: false, status: null },
   live: { enabled: false, source: null },
   timers: {},
@@ -842,6 +846,14 @@ function setupLiveEvents() {
   });
   source.addEventListener('analysis', () => {
     if (document.visibilityState === 'visible') loadStats();
+  });
+  source.addEventListener('archive', (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      const status = data.status || data;
+      updateArchiveCount(status);
+      if (state.view === 'archive') loadArchive();
+    } catch (error) { console.warn(error); }
   });
 }
 
@@ -1979,6 +1991,7 @@ function collectUiState() {
     },
     reminders: { days: state.reminders.days, q: state.reminders.q || '' },
     threads: { q: state.threads.q },
+    archive: { ...state.archive.filters },
   };
 }
 
@@ -2041,6 +2054,198 @@ function applySavedUiState(saved) {
   if (threads.q) {
     state.threads.q = threads.q;
   }
+  const archive = saved.archive || {};
+  if (archive && typeof archive === 'object') {
+    if (typeof archive.class === 'string') state.archive.filters.class = archive.class;
+    state.archive.filters.onlyErrors = Boolean(archive.onlyErrors);
+    state.archive.filters.hideEmpty = archive.hideEmpty !== false;
+    const cls = $('#archive-filter-class');
+    if (cls) cls.value = state.archive.filters.class;
+    const onlyErrors = $('#archive-filter-errors');
+    if (onlyErrors) onlyErrors.checked = state.archive.filters.onlyErrors;
+    const hideEmpty = $('#archive-filter-empty');
+    if (hideEmpty) hideEmpty.checked = state.archive.filters.hideEmpty;
+  }
+}
+
+/* ---------- закладка «Архив»: полная загрузка почты на диск ---------- */
+const ARCHIVE_CLASS_LABELS = {
+  inbox: 'входящие', 'inbox-sub': 'входящие/подпапки', sent: 'отправленные',
+  screens: 'экраны', spam: 'спам', trash: 'корзина', drafts: 'черновики',
+  other: 'прочее',
+};
+
+function fmtBytes(value) {
+  const size = Number(value || 0);
+  if (!size) return '0';
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let index = 0;
+  let v = size;
+  while (v >= 1024 && index < units.length - 1) { v /= 1024; index += 1; }
+  return `${v.toFixed(index === 0 || v >= 10 ? 0 : 1)} ${units[index]}`;
+}
+
+async function loadArchive() {
+  try {
+    const data = await api('/api/archive/status');
+    applyArchiveStatus(data);
+  } catch (error) {
+    const box = $('#archive-status');
+    if (box) {
+      box.innerHTML = `<div class="empty-state"><div class="empty-icon">⚠</div>`
+        + `<h2>Архив недоступен</h2><p>${error.message || error}</p></div>`;
+    }
+  }
+}
+
+function updateArchiveCount(status) {
+  const badge = $('#tab-archive-count');
+  if (!badge) return;
+  const stats = (status && status.stats) || {};
+  badge.textContent = status && status.running
+    ? status.processed || ''
+    : (stats.messages || '');
+}
+
+function applyArchiveStatus(status) {
+  state.archive.status = status;
+  state.archive.loaded = true;
+  updateArchiveCount(status);
+  if (state.view === 'archive') renderArchive(status);
+}
+
+function renderArchive(status) {
+  const box = $('#archive-status');
+  if (!box) return;
+  const stats = status.stats || {};
+  const content = status.content || {};
+  const filters = state.archive.filters;
+  const allFolders = status.folders || [];
+  const folders = allFolders.filter((folder) => {
+    if (filters.class && folder.folder_class !== filters.class) return false;
+    if (filters.onlyErrors && folder.status !== 'error') return false;
+    if (filters.hideEmpty && !Number(folder.total_uids)) return false;
+    return true;
+  });
+  const total = Number(stats.total_uids || 0);
+  const done = Number(stats.downloaded_uids || 0);
+  const percent = total ? Math.min(100, Math.round((done / total) * 100)) : (status.done ? 100 : 0);
+  const textsDone = (content.text || 0) + (content.full || 0);
+
+  $('#archive-start').hidden = Boolean(status.running);
+  $('#archive-stop').hidden = !status.running;
+
+  const phaseLabel = {
+    idle: 'остановлено', scan: 'сканирование папок', headers: 'заголовки',
+    text: 'тексты', sync: 'загрузка', done: 'готово', error: 'ошибка',
+  }[status.phase] || status.phase;
+
+  const chips = [
+    ['Писем в базе', stats.messages || 0],
+    ['С текстом', `${textsDone} из ${stats.messages || 0}`],
+    ['Вложений', `${stats.attachments || 0} · ${fmtBytes(stats.attachment_bytes)}`],
+    ['Папок', `${stats.folders_done || 0}/${stats.folders || 0}`],
+    ['Период', stats.first_date
+      ? `${String(stats.first_date).slice(0, 10)} — ${String(stats.last_date || '').slice(0, 10)}`
+      : '—'],
+    ['Ошибок', status.errors || 0],
+  ];
+
+  const rows = folders.map((folder) => {
+    const fTotal = Number(folder.total_uids || 0);
+    const fDone = Number(folder.downloaded || 0);
+    const fPercent = fTotal ? Math.min(100, Math.round((fDone / fTotal) * 100))
+      : (folder.status === 'done' ? 100 : 0);
+    const statusLabel = {
+      done: '✓ готово', error: '⚠ ошибка', pending: '… в работе',
+    }[folder.status] || folder.status;
+    const title = folder.error
+      ? `title="${String(folder.error).replace(/"/g, '&quot;')}"` : '';
+    const selected = state.archive.folder === folder.name ? ' selected' : '';
+    const breakdown = [folder.n_headers ? `з:${folder.n_headers}` : '',
+      folder.n_text ? `т:${folder.n_text}` : '',
+      folder.n_full ? `п:${folder.n_full}` : ''].filter(Boolean).join(' ');
+    return `<div class="archive-folder ${folder.status}${selected}" data-folder="${folder.name.replace(/"/g, '&quot;')}" ${title}>
+      <span class="archive-folder-name">${folder.name}</span>
+      <span class="archive-folder-class">${ARCHIVE_CLASS_LABELS[folder.folder_class] || folder.folder_class}</span>
+      <span class="archive-bar"><span class="archive-bar-fill" style="width:${fPercent}%"></span></span>
+      <span class="archive-folder-count">${fDone}/${fTotal}<br><small>${breakdown}</small></span>
+      <span class="archive-folder-status">${statusLabel}</span>
+    </div>`;
+  }).join('');
+
+  box.innerHTML = `
+    <div class="archive-summary">
+      <div class="archive-progress">
+        <div class="archive-bar big"><span class="archive-bar-fill" style="width:${percent}%"></span></div>
+        <div class="archive-progress-text">
+          <strong>${percent}%</strong> · ${done} из ${total} писем по папкам
+          ${status.running ? '<span class="archive-live">● live</span>' : ''}
+        </div>
+      </div>
+      <div class="archive-chips">
+        ${chips.map(([label, value]) => `<span class="archive-chip"><b>${value}</b>${label}</span>`).join('')}
+      </div>
+      <div class="archive-message">
+        <span class="archive-phase">${phaseLabel}</span>
+        ${status.message || ''}
+        ${status.error ? `<span class="archive-error">${status.error}</span>` : ''}
+      </div>
+      <div class="archive-root">Куда: <code>${status.root || '—'}</code></div>
+    </div>
+    <div class="archive-folders">
+      ${rows || `<div class="loading-line">${allFolders.length ? 'Все папки скрыты фильтром' : 'Папки ещё не просканированы'}</div>`}
+    </div>
+    ${renderArchivePreview()}`;
+}
+
+const ARCHIVE_CONTENT_LABELS = { headers: 'заголовки', text: 'текст', full: 'полное' };
+
+function renderArchivePreview() {
+  if (!state.archive.messages) {
+    return `<div class="archive-preview"><div class="loading-line">Загрузка писем…</div></div>`;
+  }
+  const items = state.archive.messages;
+  const folder = state.archive.folder;
+  const head = `<div class="archive-preview-head">
+    <h3>Последние письма${folder ? ` · ${folder}` : ''} <span class="count">${items.length}</span></h3>
+    ${folder ? '<button class="btn btn-ghost btn-sm" id="archive-preview-reset" type="button">Все папки</button>' : ''}
+  </div>`;
+  if (!items.length) {
+    return `<div class="archive-preview">${head}<div class="loading-line">Пока ничего не скачано</div></div>`;
+  }
+  const rows = items.map((item) => `
+    <div class="archive-msg" title="${(item.raw_path || '').replace(/"/g, '&quot;')}">
+      <span class="archive-msg-date">${String(item.date_iso || '').slice(0, 16).replace('T', ' ')}</span>
+      <span class="archive-msg-from">${item.from_name || item.from_email || ''}</span>
+      <span class="archive-msg-subject">${item.subject || '(без темы)'}</span>
+      <span class="archive-msg-snippet">${item.snippet || ''}</span>
+      <span class="archive-msg-state ${item.content_state}">${ARCHIVE_CONTENT_LABELS[item.content_state] || item.content_state}</span>
+      <span class="archive-msg-size">${fmtBytes(item.size_bytes)}</span>
+    </div>`).join('');
+  return `<div class="archive-preview">${head}<div class="archive-preview-list">${rows}</div></div>`;
+}
+
+async function loadArchiveMessages() {
+  const folder = state.archive.folder || '';
+  try {
+    const data = await api(`/api/archive/messages?folder=${encodeURIComponent(folder)}&limit=30`);
+    state.archive.messages = data.items || [];
+  } catch (error) {
+    state.archive.messages = [];
+    toast(error.message || String(error), 'error');
+  }
+  if (state.archive.status && state.view === 'archive') renderArchive(state.archive.status);
+}
+
+async function archiveAction(path, successText) {
+  try {
+    const data = await api(path, { method: 'POST' });
+    toast(data.message || successText, data.ok ? 'success' : 'error');
+    if (data.ok) loadArchive();
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
 }
 
 /* ---------- navigation & events ---------- */
@@ -2058,11 +2263,16 @@ function switchView(view) {
   $('#view-senders').hidden = view !== 'senders';
   $('#view-reminders').hidden = view !== 'reminders';
   $('#view-threads').hidden = view !== 'threads';
+  $('#view-archive').hidden = view !== 'archive';
   if (view === 'digest') switchDigestMode(state.digest.mode);
   if (view === 'news' && !state.news.loaded) loadNews();
   if (view === 'senders' && !state.senders.loaded) loadSenders();
   if (view === 'reminders' && !state.reminders.loaded) loadReminders();
   if (view === 'threads') loadThreads(true);
+  if (view === 'archive') {
+    loadArchive();
+    if (state.archive.messages === null) loadArchiveMessages();
+  }
   scheduleUiStateSave();
 }
 
@@ -2090,6 +2300,7 @@ const SEARCH_PLACEHOLDERS = {
   news: 'Поиск по новостям…',
   digest: 'Поиск по выжимке дня…',
   reminders: 'Поиск по напоминаниям…',
+  archive: 'Поиск по архиву появится после обработки…',
 };
 
 function searchQueryFor(view) {
@@ -2098,6 +2309,7 @@ function searchQueryFor(view) {
   if (view === 'news') return state.news.q || '';
   if (view === 'digest') return state.digest.q || '';
   if (view === 'reminders') return state.reminders.q || '';
+  if (view === 'archive') return '';
   return state.filters.q || '';
 }
 
@@ -2230,6 +2442,7 @@ async function loadSearchSuggestions() {
 
 function scheduleSearchSuggestions() {
   clearTimeout(suggestTimer);
+  if (state.view === 'archive') { hideSearchSuggestions(); return; }
   suggestTimer = setTimeout(loadSearchSuggestions, 180);
 }
 
@@ -2347,6 +2560,7 @@ async function checkWrongLayout() {
 
 function scheduleLayoutFix() {
   clearTimeout(layoutTimer);
+  if (state.view === 'archive') return;
   layoutTimer = setTimeout(checkWrongLayout, 650);
 }
 
@@ -2415,6 +2629,7 @@ function bindEvents() {
         scheduleUiStateSave();
         return;
       }
+      if (state.view === 'archive') return;
       readFilters();
       loadEmails(true);
     }, 300);
@@ -2669,6 +2884,39 @@ function bindEvents() {
   let senderTimer;
   $('#sync-btn').addEventListener('click', triggerSync);
   $('#notify-btn').addEventListener('click', toggleNotifications);
+  $('#archive-start').addEventListener('click', () => archiveAction('/api/archive/sync', 'Загрузка запущена'));
+  $('#archive-stop').addEventListener('click', () => archiveAction('/api/archive/stop', 'Остановка запрошена'));
+  const archiveApplyFilters = () => {
+    const cls = $('#archive-filter-class');
+    if (cls) state.archive.filters.class = cls.value;
+    const errors = $('#archive-filter-errors');
+    if (errors) state.archive.filters.onlyErrors = errors.checked;
+    const empty = $('#archive-filter-empty');
+    if (empty) state.archive.filters.hideEmpty = empty.checked;
+    if (state.archive.status) renderArchive(state.archive.status);
+    scheduleUiStateSave();
+  };
+  ['#archive-filter-class', '#archive-filter-errors', '#archive-filter-empty'].forEach((selector) => {
+    const el = $(selector);
+    if (el) el.addEventListener('change', archiveApplyFilters);
+  });
+  const archiveRefresh = $('#archive-refresh');
+  if (archiveRefresh) archiveRefresh.addEventListener('click', () => loadArchive());
+  const archiveStatusBox = $('#archive-status');
+  if (archiveStatusBox) {
+    archiveStatusBox.addEventListener('click', (event) => {
+      if (event.target.closest('#archive-preview-reset')) {
+        state.archive.folder = '';
+        loadArchiveMessages();
+        return;
+      }
+      const row = event.target.closest('.archive-folder[data-folder]');
+      if (row) {
+        state.archive.folder = row.dataset.folder === state.archive.folder ? '' : row.dataset.folder;
+        loadArchiveMessages();
+      }
+    });
+  }
 }
 
 async function init() {
@@ -2683,6 +2931,7 @@ async function init() {
   }
   applySavedUiState(saved);
   await Promise.all([loadFilters(), loadStats(), loadDigestMeta()]);
+  loadArchive().catch(() => {}); // счётчик закладки «Архив»
   readFilters();
   await loadEmails(true);
   uiState.loaded = true;
