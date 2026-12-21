@@ -1,0 +1,36 @@
+# Виртуальные окружения
+.venv/
+
+# Python-артефакты
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Данные и бэкапи (не в репозитории)
+data/
+webapp/data/
+webapp/storage/
+webapp/backups/
+webapp/__pycache__/
+
+# Секреты и временные файлы
+env/
+archive_run.log
+agent_uploads/
+
+# Временные файлы операционной системы
+.DS_Store
+Thumbs.db
+
+# Git-специфичное
+.git/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Сервисный воркер (порт/путь сервера)
+/tmp/

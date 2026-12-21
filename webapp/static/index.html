@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>АЛЬБИОН. Моя почта</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23c62828'/%3E%3Ctext x='32' y='46' font-family='Arial,sans-serif' font-size='40' font-weight='700' text-anchor='middle' fill='white'%3E%D0%90%3C/text%3E%3C/svg%3E">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#2f5bea">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Почта">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/styles.css?v=__STATIC_VERSION__">
+</head>
+<body data-view="emails">
+  <header class="topbar">
+    <button id="menu-btn" class="menu-btn" type="button" aria-label="Меню разделов" aria-controls="tabs-nav" aria-expanded="false">☰</button>
+    <div class="brand">
+      <div class="brand-mark">А</div>
+      <div class="brand-text">
+        <h1>АЛЬБИОН</h1>
+        <p>Моя почта · письма с 01.09.2026</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="search-wrap topbar-search">
+        <span class="search-icon">⌕</span>
+        <input id="search" type="search" placeholder="Умный поиск: слово, &quot;фраза&quot;, от:адрес, бренд:Лавка, дата:декабрь, сигнал:запуск…" autocomplete="off">
+        <div id="search-suggestions" class="search-suggestions" role="listbox" aria-label="Подсказки поиска" hidden></div>
+      </div>
+      <button id="notify-btn" class="btn btn-ghost notify-btn" type="button" title="Уведомления о новых письмах">🔕</button>
+      <div id="sync-status" class="sync-pill" title="Статус синхронизации почты">
+        <span class="sync-dot"></span>
+        <span class="sync-text">Загрузка статуса…</span>
+      </div>
+      <button id="sync-btn" class="btn btn-primary" type="button">Синхронизировать</button>
+    </div>
+  </header>
+
+  <nav id="tabs-nav" class="tabs" aria-label="Разделы">
+    <button class="tab active" data-view="emails" type="button">
+      Письма <span id="tab-emails-count" class="tab-count"></span>
+    </button>
+    <button class="tab" data-view="digest" type="button" title="Что прислали за день и история по бренду">
+      Выжимки <span id="tab-digest-count" class="tab-count"></span>
+    </button>
+    <button class="tab" data-view="news" type="button" title="Лента событий: прислали макет, спросили о запуске, нет креатива…">
+      Новости <span id="tab-news-count" class="tab-count"></span>
+    </button>
+    <button class="tab" data-view="senders" type="button" title="Сколько писем от какого адреса">
+      Адреса <span id="tab-senders-count" class="tab-count"></span>
+    </button>
+    <button class="tab" data-view="reminders" type="button">
+      Напоминания <span id="tab-reminders-count" class="tab-count"></span>
+    </button>
+    <button class="tab" data-view="threads" type="button">
+      Цепочки <span id="tab-threads-count" class="tab-count"></span>
+    </button>
+    <div class="tabs-spacer"></div>
+    <div id="ollama-status" class="ollama-status" title="Локальная модель Ollama"></div>
+  </nav>
+
+  <main class="main">
+    <section id="view-emails" class="view view-emails">
+      <aside class="list-pane">
+        <div id="list-summary" class="list-summary"></div>
+        <div id="email-list" class="email-list"></div>
+        <div id="list-footer" class="list-footer"></div>
+      </aside>
+
+      <section id="detail-pane" class="detail-pane" aria-live="polite">
+        <div class="empty-state">
+          <div class="empty-icon">✉</div>
+          <h2>Выберите письмо</h2>
+          <p>Здесь появится краткое содержание, клиент, бренд, акция, даты, сигналы по макетам и запуску, ссылки, вложения и анализ цепочки.</p>
+        </div>
+      </section>
+    </section>
+
+    <section id="view-digest" class="view view-scroll view-digest" hidden>
+      <div class="section-head digest-section-head">
+        <div>
+          <h2>Выжимки</h2>
+          <p>Что прислали за день: макеты и креативы, даты размещения, материалы по ссылкам и сигналы. Ниже — краткая история по бренду за выбранный период.</p>
+        </div>
+        <div class="segmented" id="digest-mode">
+          <button class="seg active" data-mode="day" type="button">За день</button>
+          <button class="seg" data-mode="brand" type="button">История бренда</button>
+        </div>
+      </div>
+
+      <div id="digest-day" class="digest-day">
+        <div class="loading-line"><span class="spinner"></span>Загрузка выжимки…</div>
+      </div>
+      <div id="digest-brand" class="digest-brand" hidden></div>
+    </section>
+
+    <section id="view-news" class="view view-scroll" hidden>
+      <div class="section-head digest-section-head">
+        <div>
+          <h2>Новости</h2>
+          <p>Лента событий человеческим языком: кто прислал макет и на какие даты, кто спросил о запуске, где нет креатива. Только релевантные письма: от albion.su, рекламные с других доменов и наши ответы, связанные с входящими.</p>
+        </div>
+      </div>
+      <div id="news-list" class="news-list">
+        <div class="loading-line"><span class="spinner"></span>Собираю новости…</div>
+      </div>
+    </section>
+
+    <section id="view-senders" class="view view-scroll" hidden>
+      <div class="section-head digest-section-head">
+        <div>
+          <h2>Адреса</h2>
+          <p>Сколько писем от какого адреса: входящие, наши отправленные, релевантные, файлы и сигналы. Клик по адресу — письма от него в списке.</p>
+        </div>
+      </div>
+      <div id="senders-summary" class="senders-summary"></div>
+      <div id="senders-list" class="senders-list">
+        <div class="loading-line"><span class="spinner"></span>Загрузка адресов…</div>
+      </div>
+    </section>
+
+    <section id="view-reminders" class="view view-scroll" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Напоминания</h2>
+          <p>События и сроки из писем от albion.su из «Входящих» и «Экранов» (старт, окончание, монтаж, согласования, дедлайны)</p>
+        </div>
+      </div>
+      <div id="reminders-list" class="reminders-list"></div>
+    </section>
+
+    <section id="view-threads" class="view view-scroll" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Цепочки писем</h2>
+          <p>Группировка по теме переписки, наши ответы из «Отправленные» и анализ всей цепочки локальной моделью</p>
+        </div>
+      </div>
+      <div id="threads-list" class="threads-list"></div>
+      <div id="threads-footer" class="list-footer"></div>
+    </section>
+  </main>
+
+  <footer id="app-footer" class="app-footer" aria-label="Фильтры текущей закладки">
+    <div class="footer-block" data-for="emails">
+      <div class="filter-grid">
+        <select id="filter-client" title="Клиент">
+          <option value="">Все клиенты</option>
+        </select>
+        <select id="filter-manager" title="Менеджер">
+          <option value="">Все менеджеры</option>
+        </select>
+        <select id="filter-category" title="Категория">
+          <option value="">Все категории</option>
+        </select>
+        <select id="filter-folder" title="Папка">
+          <option value="">Все папки</option>
+        </select>
+        <select id="filter-signal" title="Сигналы: макеты, креативы, запуск">
+          <option value="">Все сигналы</option>
+          <option value="missing_layout">нет макета</option>
+          <option value="missing_creative">нет креатива</option>
+          <option value="not_sent">не прислали</option>
+          <option value="launch_question">вопросы о запуске</option>
+          <option value="launch_problem">проблемы запуска</option>
+        </select>
+        <input id="filter-date-from" type="date" title="Дата письма с">
+        <input id="filter-date-to" type="date" title="Дата письма по">
+      </div>
+      <div class="filter-checks">
+        <label><input type="checkbox" id="filter-sent"> Только «Отправленные»</label>
+        <label><input type="checkbox" id="filter-attachments"> С вложениями</label>
+        <label><input type="checkbox" id="filter-links"> Со ссылками</label>
+        <button id="reset-filters" class="btn btn-ghost btn-sm" type="button">Сбросить</button>
+      </div>
+    </div>
+
+    <div class="footer-block" data-for="digest">
+      <div id="digest-day-controls" class="digest-controls">
+        <button id="digest-day-prev" class="btn btn-sm" type="button" title="Предыдущий день с письмами">← Пред.</button>
+        <input id="digest-day-date" class="input input-date" type="date" title="День выжимки">
+        <button id="digest-day-next" class="btn btn-sm" type="button" title="Следующий день с письмами">След. →</button>
+        <button id="digest-day-latest" class="btn btn-sm btn-ghost" type="button">Последний день</button>
+        <div class="days-dropdown" id="digest-days-dropdown">
+          <button id="digest-days-toggle" class="btn btn-sm btn-ghost days-toggle" type="button" aria-expanded="false" aria-controls="digest-days-strip">
+            Дни с письмами <span id="digest-days-count" class="tab-count"></span><span class="days-caret" aria-hidden="true">▲</span>
+          </button>
+          <div id="digest-days-strip" class="digest-days-strip" hidden></div>
+        </div>
+        <span id="digest-day-range" class="digest-range"></span>
+      </div>
+
+      <div id="digest-brand-controls" class="digest-controls" hidden>
+        <select id="digest-brand-select" class="select digest-brand-select" title="Бренд">
+          <option value="">Загрузка брендов…</option>
+        </select>
+        <div class="segmented" id="digest-period-presets">
+          <button class="seg" data-days="30" type="button">30 дней</button>
+          <button class="seg" data-days="90" type="button">90 дней</button>
+          <button class="seg active" data-days="all" type="button">Всё время</button>
+        </div>
+        <label class="digest-date-label">с <input id="digest-from" class="input input-date" type="date"></label>
+        <label class="digest-date-label">по <input id="digest-to" class="input input-date" type="date"></label>
+        <button id="digest-brand-apply" class="btn btn-primary btn-sm" type="button">Показать</button>
+      </div>
+
+    </div>
+
+    <div class="footer-block" data-for="news">
+      <div class="segmented" id="news-period-presets">
+        <button class="seg" data-days="30" type="button">30 дней</button>
+        <button class="seg" data-days="90" type="button">90 дней</button>
+        <button class="seg active" data-days="all" type="button">Всё время</button>
+      </div>
+      <label class="digest-date-label">с <input id="news-from" class="input input-date" type="date"></label>
+      <label class="digest-date-label">по <input id="news-to" class="input input-date" type="date"></label>
+      <button id="news-apply" class="btn btn-primary btn-sm" type="button">Показать</button>
+      <select id="news-sort" class="select" title="Сортировка по датам">
+        <option value="new">Сначала новые</option>
+        <option value="old">Сначала старые</option>
+      </select>
+      <span id="news-range" class="digest-range"></span>
+    </div>
+
+    <div class="footer-block" data-for="senders">
+      <div class="segmented" id="senders-period-presets">
+        <button class="seg" data-days="30" type="button">30 дней</button>
+        <button class="seg" data-days="90" type="button">90 дней</button>
+        <button class="seg active" data-days="all" type="button">Всё время</button>
+      </div>
+      <label class="digest-date-label">с <input id="senders-from" class="input input-date" type="date"></label>
+      <label class="digest-date-label">по <input id="senders-to" class="input input-date" type="date"></label>
+      <button id="senders-apply" class="btn btn-primary btn-sm" type="button">Показать</button>
+      <div id="senders-domain-filter" class="domain-filter"></div>
+    </div>
+
+    <div class="footer-block" data-for="reminders">
+      <div class="segmented" id="reminder-range">
+        <button class="seg active" data-days="30" type="button">30 дней</button>
+        <button class="seg" data-days="90" type="button">90 дней</button>
+        <button class="seg" data-days="365" type="button">Год</button>
+      </div>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js?v=__STATIC_VERSION__"></script>
+</body>
+</html>

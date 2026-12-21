@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+imap-tools
+httpx
+python-dateutil
+lxml
+openpyxl
+xlrd
+pillow
