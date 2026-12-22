@@ -253,13 +253,27 @@ def message_state(folder: str, uid: int) -> str | None:
     return row["content_state"] if row else None
 
 
-def update_message_content(message_id: int, **fields) -> None:
+def update_message_content(row_id: int, **fields) -> None:
+    """Обновляет содержимое письма. row_id — первичный ключ messages.id;
+    имя параметра отличается от поля message_id, чтобы не было конфликта kwargs."""
     if not fields:
         return
     cols = ", ".join(f"{key}=?" for key in fields)
     with get_conn() as conn:
         conn.execute(f"UPDATE messages SET {cols} WHERE id=?",
-                     (*fields.values(), message_id))
+                     (*fields.values(), row_id))
+        conn.commit()
+
+
+def update_message_sizes(folder: str, sizes: dict[int, int]) -> None:
+    """Массово уточняет size_bytes после заголовочного прохода."""
+    if not sizes:
+        return
+    with get_conn() as conn:
+        conn.executemany(
+            "UPDATE messages SET size_bytes=? WHERE folder=? AND uid=?",
+            [(size, folder, uid) for uid, size in sizes.items()],
+        )
         conn.commit()
 
 

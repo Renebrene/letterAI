@@ -55,6 +55,7 @@ run_webapp.sh      запуск приложения
 - Возобновляемость: чекпоинт по UID в каждой папке; прерванная загрузка продолжается.
 - Автозапуск при старте приложения (`LETTERAI_ARCHIVE_AUTOSTART=0` отключает).
 - Спам, корзина и черновики скачиваются, но помечены классом папки.
+- Исследование структуры писем и план разбора: `archive/SURVEY.md`.
 
 API: `GET /api/archive/status`, `GET /api/archive/messages`,
 `GET /api/archive/message/{id}`, `POST /api/archive/sync`,

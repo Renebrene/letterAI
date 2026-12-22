@@ -9,12 +9,16 @@
 Чекпоинты по UID в каждую папку: прервали и продолжили без потерь.
 """
 import hashlib
+import os
+import re
 import sys
 import threading
 import time
 from datetime import datetime
 from email import policy
+from email.header import decode_header, make_header
 from email.parser import BytesParser
+from types import SimpleNamespace
 
 from . import config, db
 
@@ -149,6 +153,33 @@ def _set_socket_timeout(mb) -> None:
         pass
 
 
+def _refresh_sizes(mb, folder: str, lo: int, hi: int) -> None:
+    """Уточняет реальные размеры писем (RFC822.SIZE).
+
+    При headers_only imap-tools отдаёт размер только заголовков, а не всего
+    письма, поэтому дозапрашиваем размеры пачкой (без тел писем).
+    """
+    try:
+        typ, data = mb.client.uid("FETCH", f"{lo}:{hi}", "(UID RFC822.SIZE)")
+    except Exception:
+        return
+    if typ != "OK":
+        return
+    sizes: dict[int, int] = {}
+    for part in data or ():
+        meta = part[0] if isinstance(part, tuple) else part
+        if isinstance(meta, bytes):
+            meta = meta.decode("utf-8", "replace")
+        if not isinstance(meta, str):
+            continue
+        m_uid = re.search(r"UID (\d+)", meta)
+        m_size = re.search(r"RFC822\.SIZE (\d+)", meta)
+        if m_uid and m_size:
+            sizes[int(m_uid.group(1))] = int(m_size.group(1))
+    if sizes:
+        db.update_message_sizes(folder, sizes)
+
+
 def _addr_list(value) -> str:
     if isinstance(value, (list, tuple)):
         return ", ".join(str(x) for x in value)
@@ -227,12 +258,38 @@ def _store_full(msg, folder: str, folder_class: str) -> tuple[int, int]:
 
 
 def _save_attachments(message_id: int, msg) -> tuple[int, int]:
-    """Вложения отдельными файлами до лимита. Возвращает (кол-во, байты)."""
+    """Вложения из сообщения imap_tools отдельными файлами до лимита."""
+    return _save_attachments_list(message_id, list(msg.attachments or ()))
+
+
+def _attachment_filename(filename: str, index: int) -> str:
+    """Безопасное имя файла вложения: чинит битую кодировку и режет по байтам.
+
+    ext4 не даёт имя длиннее 255 байт, а кириллица занимает 2 байта на символ;
+    safe_filename режет по символам, поэтому дорезаем по UTF-8 байтам.
+    """
+    fallback = f"attachment_{index + 1}"
+    name = safe_filename(filename or fallback, fallback=fallback)
+    if "\ufffd" in name or any(ord(ch) < 32 for ch in name):
+        ext = os.path.splitext(name)[1]
+        name = fallback + (ext if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", ext) else "")
+    stem, suffix = os.path.splitext(name)
+    if not re.fullmatch(r"\.[A-Za-z0-9]{1,10}", suffix):
+        suffix = ".bin" if suffix else ""
+    while len((stem + suffix).encode("utf-8")) > 180 and stem:
+        stem = stem[:-1]
+    if not stem:
+        stem = fallback
+    return stem + suffix
+
+
+def _save_attachments_list(message_id: int, atts) -> tuple[int, int]:
+    """Вложения (объекты с filename/payload/content_type) отдельными файлами."""
     max_bytes = config.ATTACHMENT_MAX_MB * 1024 * 1024
     count = 0
     total = 0
     folder = config.ATTACHMENTS_DIR / str(message_id)
-    for index, att in enumerate(msg.attachments):
+    for index, att in enumerate(atts):
         filename = att.filename or f"attachment_{index + 1}"
         payload = att.payload or b""
         content_type = att.content_type or "application/octet-stream"
@@ -241,19 +298,112 @@ def _save_attachments(message_id: int, msg) -> tuple[int, int]:
             db.insert_attachment(message_id, filename, content_type, len(payload),
                                  None, 1)
             continue
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / safe_filename(filename)
-        stem, suffix = path.stem, path.suffix
-        index2 = 2
-        while path.exists():
-            path = folder / f"{stem}_{index2}{suffix}"
-            index2 += 1
-        path.write_bytes(payload)
-        db.insert_attachment(message_id, filename, content_type, len(payload),
-                             str(path.relative_to(config.ARCHIVE_ROOT)), 0)
-        count += 1
-        total += len(payload)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / _attachment_filename(filename, index)
+            stem, suffix = path.stem, path.suffix
+            index2 = 2
+            while path.exists():
+                path = folder / f"{stem}_{index2}{suffix}"
+                index2 += 1
+            path.write_bytes(payload)
+            db.insert_attachment(message_id, filename, content_type, len(payload),
+                                 str(path.relative_to(config.ARCHIVE_ROOT)), 0)
+            count += 1
+            total += len(payload)
+        except OSError as exc:
+            print(f"[archive] вложение {filename!r} письма id={message_id} "
+                  f"не сохранено: {type(exc).__name__}: {exc}", flush=True)
+            db.insert_attachment(message_id, filename, content_type, len(payload),
+                                 None, 1)
     return count, total
+
+
+def _body_from_message(parsed) -> str:
+    """Текст письма из разобранного MIME (plain, иначе html → текст)."""
+    plain: list[str] = []
+    html: list[str] = []
+    for part in parsed.walk():
+        if part.get_content_maintype() != "text":
+            continue
+        if part.get_content_disposition() == "attachment":
+            continue
+        ctype = part.get_content_type()
+        if ctype not in ("text/plain", "text/html"):
+            continue
+        try:
+            payload = part.get_content()
+        except Exception:
+            payload = part.get_payload(decode=True) or b""
+            if isinstance(payload, bytes):
+                payload = payload.decode("utf-8", "replace")
+        if not isinstance(payload, str) or not payload.strip():
+            continue
+        if ctype == "text/plain":
+            plain.append(payload.strip())
+        else:
+            converted = html_to_text(payload).strip()
+            if converted:
+                html.append(converted)
+    return "\n\n".join(plain).strip() or "\n\n".join(html).strip()
+
+
+def _attachments_from_message(parsed) -> list:
+    """Вложения из разобранного MIME (части с именем файла или disposition=attachment)."""
+    out = []
+    for part in parsed.walk():
+        if part.is_multipart():
+            continue
+        try:
+            filename = part.get_filename()
+            disposition = part.get_content_disposition()
+            if not filename and disposition != "attachment":
+                continue
+            if not filename and part.get_content_maintype() == "text":
+                continue
+            if part.get_content_maintype() == "message":
+                continue
+            payload = part.get_payload(decode=True) or b""
+            if not isinstance(payload, bytes):
+                continue
+            if filename:
+                try:
+                    filename = str(make_header(decode_header(filename)))
+                except Exception:
+                    pass
+            out.append(SimpleNamespace(
+                filename=filename or f"attachment_{len(out) + 1}",
+                payload=payload,
+                content_type=part.get_content_type() or "application/octet-stream",
+            ))
+        except Exception:
+            continue
+    return out
+
+
+def _adopt_local_raw(row: dict, folder: str) -> tuple[int, int]:
+    """Разбирает уже лежащий на диске .eml в базу: текст, вложения, размер.
+
+    Нужен после сбоя на проходе текстов: сырьё записалось, а метаданные — нет.
+    Сеть не используется.
+    """
+    rel = f"raw/{_folder_safe(folder)}/{row['uid']}.eml"
+    path = config.ARCHIVE_ROOT / rel
+    raw = path.read_bytes()
+    parsed = BytesParser(policy=policy.default).parsebytes(raw)
+    body = _body_from_message(parsed)
+    atts = _attachments_from_message(parsed)
+    att_count, att_bytes = _save_attachments_list(row["id"], atts)
+    db.update_message_content(
+        row["id"],
+        body_text=body,
+        snippet=snippet(body),
+        has_attachments=1 if atts else 0,
+        raw_path=rel,
+        content_state="full",
+        size_bytes=len(raw),
+    )
+    return att_count, att_bytes
 
 
 def _extract_text(raw: bytes) -> str:
@@ -290,8 +440,8 @@ def _store_partial(mb, row: dict, folder: str) -> None:
     """Крупное письмо: заголовки + первые PARTIAL_TEXT_KB тела, без вложений."""
     uid = row["uid"]
     limit = config.PARTIAL_TEXT_KB * 1024
-    typ, data = mb.client.fetch(
-        str(uid), f"(BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{limit}>)"
+    typ, data = mb.client.uid(
+        "FETCH", str(uid), f"(BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{limit}>)"
     )
     if typ != "OK":
         raise RuntimeError(f"FETCH uid={uid}: {typ}")
@@ -318,6 +468,34 @@ def _download_contents(mb, folder: str, folder_class: str) -> None:
     rows = db.headers_pending(folder)
     if not rows:
         return
+    # если .eml уже лежит на диске (например, после сбоя индексации) —
+    # разбираем локально, не тратя канал
+    raw_dir = config.RAW_DIR / _folder_safe(folder)
+    local = [r for r in rows if (raw_dir / f"{r['uid']}.eml").exists()]
+    if local:
+        _set(phase="text", message=f"{folder}: разбор сохранённых копий {len(local)} писем")
+        for idx, row in enumerate(local, 1):
+            if _stop.is_set():
+                break
+            try:
+                att_count, att_bytes = _adopt_local_raw(row, folder)
+                with _status_lock:
+                    _status["processed"] += 1
+                    _status["attachments"] += att_count
+                    _status["attachment_bytes"] += att_bytes
+            except Exception as exc:
+                with _status_lock:
+                    _status["errors"] += 1
+                print(f"[archive] ошибка разбора uid={row['uid']} в {folder}: "
+                      f"{type(exc).__name__}: {exc}", flush=True)
+            if idx % 25 == 0 or idx == len(local):
+                _set(message=f"{folder}: разбор копий {idx}/{len(local)}")
+                _publish()
+        if _stop.is_set():
+            return
+        rows = db.headers_pending(folder)
+        if not rows:
+            return
     _set(phase="text", message=f"{folder}: тексты {len(rows)} писем")
     index = 0
     while index < len(rows) and not _stop.is_set():
@@ -426,6 +604,7 @@ def _sync_folder(mb, folder: dict) -> None:
                         _status["errors"] += 1
                     print(f"[archive] ошибка заголовков uid={getattr(msg, 'uid', '?')} "
                           f"в {name}: {type(exc).__name__}: {exc}", flush=True)
+            _refresh_sizes(mb, name, lo, hi)
             db.folder_update(name, last_uid=hi, synced_at=_now())
             _set(message=f"{name}: заголовки {min(start + len(chunk), len(uids))}/{len(uids)}")
             _publish()
