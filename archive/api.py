@@ -1,7 +1,7 @@
 """HTTP-интерфейс модуля «Архив»: статус загрузки и управление."""
 from fastapi import APIRouter, HTTPException
 
-from . import sync
+from . import analyze, sync
 
 router = APIRouter(prefix="/api/archive", tags=["archive"])
 
@@ -45,3 +45,25 @@ def backfill():
 def stop_sync():
     """Остановка загрузки: обработанные пачки не потеряются."""
     return sync.stop()
+
+
+# ---------- локальный анализ (rule-based, без LLM) ----------
+
+@router.get("/analysis/status")
+def analysis_status():
+    return analyze.get_status()
+
+
+@router.post("/analysis/start")
+def analysis_start(force: bool = False):
+    return analyze.start(force=force)
+
+
+@router.get("/analysis/report")
+def analysis_report():
+    return analyze.report()
+
+
+@router.get("/analysis/items")
+def analysis_items(category: str = "", min_importance: int = 0, q: str = "", limit: int = 100):
+    return {"items": analyze.items(category=category, min_importance=min_importance, q=q, limit=limit)}
