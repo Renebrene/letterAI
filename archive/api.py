@@ -67,3 +67,14 @@ def analysis_report():
 @router.get("/analysis/items")
 def analysis_items(category: str = "", min_importance: int = 0, q: str = "", limit: int = 100):
     return {"items": analyze.items(category=category, min_importance=min_importance, q=q, limit=limit)}
+
+
+@router.post("/analysis/extract-accounts")
+def analysis_extract_accounts():
+    """Строит реестр аккаунтов/регистраций из размеченных писем."""
+    return analyze.extract_accounts()
+
+
+@router.get("/analysis/accounts")
+def analysis_accounts(q: str = "", limit: int = 500):
+    return {"items": analyze.accounts(q=q, limit=limit), "summary": analyze.accounts_summary()}

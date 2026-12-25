@@ -163,6 +163,22 @@ def init_db() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_ma_category ON message_analysis(category);
         CREATE INDEX IF NOT EXISTS idx_ma_importance ON message_analysis(importance);
+
+        CREATE TABLE IF NOT EXISTS archive_accounts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          service TEXT NOT NULL DEFAULT '',
+          domain TEXT NOT NULL DEFAULT '',
+          email_used TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT '',
+          event_date TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL DEFAULT '',
+          confirm_link TEXT NOT NULL DEFAULT '',
+          message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+          evidence TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_aa_domain ON archive_accounts(domain);
+        CREATE INDEX IF NOT EXISTS idx_aa_msg ON archive_accounts(message_id);
         """)
         conn.commit()
 
@@ -525,3 +541,117 @@ def _j(value):
         return json.loads(value) if value else {}
     except Exception:
         return {}
+
+SERVICE_BY_DOMAIN = {
+    "gosuslugi.ru": "Госуслуги", "mail.ru": "Mail.ru", "bk.ru": "Mail.ru (bk.ru)",
+    "inbox.ru": "Mail.ru (inbox.ru)", "list.ru": "Mail.ru (list.ru)",
+    "yandex.ru": "Яндекс", "ya.ru": "Яндекс", "google.com": "Google", "gmail.com": "Google",
+    "apple.com": "Apple", "icloud.com": "Apple iCloud", "avito.ru": "Авито", "ozon.ru": "Ozon",
+    "wildberries.ru": "Wildberries", "sberbank.ru": "Сбербанк", "tinkoff.ru": "Т-Банк",
+    "vtb.ru": "ВТБ", "ingos.ru": "Ингосстрах", "github.com": "GitHub", "vk.com": "ВКонтакте",
+    "ok.ru": "Одноклассники", "telegram.org": "Telegram", "booking.com": "Booking.com",
+    "drweb.com": "Dr.Web", "mos.ru": "mos.ru", "nalog.ru": "ФНС",
+}
+
+
+def _service_name(domain: str, from_email: str, subject: str) -> str:
+    d = (domain or "").lower()
+    for k, v in SERVICE_BY_DOMAIN.items():
+        if d == k or d.endswith("." + k):
+            return v
+    return d or (from_email.split("@")[-1] if "@" in (from_email or "") else "unknown")
+
+
+def _account_kind(subject: str, text: str) -> str:
+    s = ((subject or "") + " " + (text or "")[:800]).lower()
+    if "восстанов" in s or "сброс" in s or "reset password" in s:
+        return "восстановление доступа"
+    if "подтвержд" in s or "confirm" in s or "verify" in s or "активац" in s:
+        return "подтверждение/активация"
+    if "регистрац" in s or "welcome" in s or "добро пожаловать" in s or "создан" in s:
+        return "регистрация"
+    if "парол" in s or "password" in s or "логин" in s:
+        return "доступ/пароль"
+    return "аккаунт"
+
+
+def extract_accounts(limit: int = 200000) -> dict:
+    # Строит реестр аккаунтов/регистраций из уже размеченных писем.
+    init_db()
+    with db.get_conn() as conn:
+        conn.execute("DELETE FROM archive_accounts")
+        rows = conn.execute('''
+            SELECT m.id, m.date_iso, m.from_email, m.from_name, m.subject, m.body_text,
+                   m.to_addrs, a.category, a.flags, a.entities, a.reason
+            FROM message_analysis a
+            JOIN messages m ON m.id = a.message_id
+            WHERE a.category IN ('registration','security','government')
+               OR json_extract(a.flags,'$.registration')=1
+               OR json_extract(a.flags,'$.password')=1
+            ORDER BY m.date_iso DESC
+            LIMIT ?
+        ''', (limit,)).fetchall()
+        inserted = 0
+        for row in rows:
+            r = dict(row)
+            flags = _j(r.get("flags"))
+            entities = _j(r.get("entities"))
+            domain = (entities.get("domain") or (r.get("from_email") or "").split("@")[-1] or "").lower()
+            subject = r.get("subject") or ""
+            body = r.get("body_text") or ""
+            links = entities.get("confirm_links") or []
+            link = links[0] if links else ""
+            kind = _account_kind(subject, body)
+            email_used = ""
+            to_addrs = (r.get("to_addrs") or "").lower()
+            for cand in re.findall(r'[\w.+-]+@[\w.-]+\.\w+', to_addrs):
+                if cand.endswith(("bk.ru","mail.ru","inbox.ru","list.ru","gmail.com","yandex.ru","ya.ru")):
+                    email_used = cand
+                    break
+            if not email_used:
+                m = re.search(r'[\w.+-]+@[\w.-]+\.\w+', to_addrs)
+                if m: email_used = m.group(0)
+            service = _service_name(domain, r.get("from_email") or "", subject)
+            evidence = (r.get("reason") or "")[:300]
+            conn.execute(
+                '''INSERT INTO archive_accounts
+                   (service, domain, email_used, subject, event_date, kind, confirm_link, message_id, evidence)
+                   VALUES (?,?,?,?,?,?,?,?,?)''',
+                (service, domain, email_used, subject[:300], (r.get("date_iso") or "")[:19], kind, link[:500], r["id"], evidence)
+            )
+            inserted += 1
+        conn.commit()
+    return {"ok": True, "accounts": inserted}
+
+
+def accounts(limit: int = 500, q: str = "") -> list[dict]:
+    init_db()
+    where = ["1=1"]
+    params = []
+    if q:
+        like = f"%{q}%"
+        where.append("(service LIKE ? OR domain LIKE ? OR email_used LIKE ? OR subject LIKE ? OR kind LIKE ?)")
+        params.extend([like, like, like, like, like])
+    params.append(max(1, min(int(limit or 500), 2000)))
+    with db.get_conn() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS archive_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL DEFAULT '', email_used TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', confirm_link TEXT NOT NULL DEFAULT '', message_id INTEGER, evidence TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))")
+        rows = conn.execute(
+            f'''SELECT id, service, domain, email_used, subject, event_date, kind, confirm_link, message_id, evidence
+                FROM archive_accounts WHERE {' AND '.join(where)}
+                ORDER BY event_date DESC, id DESC LIMIT ?''',
+            params
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def accounts_summary() -> dict:
+    init_db()
+    with db.get_conn() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS archive_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL DEFAULT '', email_used TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', confirm_link TEXT NOT NULL DEFAULT '', message_id INTEGER, evidence TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))")
+        total = conn.execute("SELECT COUNT(*) n FROM archive_accounts").fetchone()["n"]
+        by_domain = [dict(r) for r in conn.execute(
+            "SELECT service, domain, COUNT(*) n, MAX(event_date) last_date FROM archive_accounts GROUP BY domain ORDER BY n DESC, last_date DESC LIMIT 100").fetchall()]
+        by_kind = [dict(r) for r in conn.execute(
+            "SELECT kind, COUNT(*) n FROM archive_accounts GROUP BY kind ORDER BY n DESC").fetchall()]
+    return {"total": total, "by_domain": by_domain, "by_kind": by_kind}
+
