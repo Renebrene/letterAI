@@ -696,6 +696,8 @@ def extract_contracts(limit: int = 200000) -> dict:
             ORDER BY a.importance DESC, m.date_iso DESC
             LIMIT ?
         """, (limit,)).fetchall()
+        owner_domains = ("bk.ru","albion.su","albion-tour.ru")
+        travel_domains = ("booking.com","airbnb.com","ostrovok.ru","aviasales.ru","aeroflot.ru","rzd.ru","tutu.ru","ingos.ru","vtbins.ru","sogaz.ru","alfastrah.ru")
         inserted = 0
         for row in rows:
             r = dict(row)
@@ -705,13 +707,22 @@ def extract_contracts(limit: int = 200000) -> dict:
             subject = r.get("subject") or ""
             amounts = entities.get("amounts") or []
             refs = entities.get("refs") or []
-            dates = entities.get("dates") or []
             amount = amounts[0] if amounts else ""
             ref = refs[0] if refs else ""
             cat = r.get("category") or ""
+            is_owner = any(domain == d or domain.endswith('.'+d) for d in owner_domains)
+            is_travel_domain = any(domain == d or domain.endswith('.'+d) for d in travel_domains)
+            strong_contract = bool(flags.get("contract")) and (bool(ref) or bool(amount) or bool(re.search(r'договор|акт|счет|счёт|смет|накладн|оферт', subject, re.I)))
+            strong_finance = bool(flags.get("finance")) and (bool(amount) or bool(ref) or bool(re.search(r'счет|счёт|оплат|платеж|платёж|чек|квитанц|invoice', subject, re.I)))
+            strong_travel = bool(flags.get("travel")) and (is_travel_domain or bool(re.search(r'билет|брон|полис|страхов|отел|hotel|booking|check-?in', subject, re.I)))
+            if not (strong_contract or strong_finance or strong_travel):
+                continue
+            # внутренние рабочие переписки без явных реквизитов не тащим
+            if is_owner and not (amount or ref):
+                continue
             if cat == "travel" or flags.get("travel"):
                 kind = "поездка/полис"
-            elif cat == "contract" or flags.get("contract"):
+            elif cat == "contract" or flags.get("contract") or strong_contract:
                 kind = "договор/акт/смета"
             else:
                 kind = "оплата/счёт"
