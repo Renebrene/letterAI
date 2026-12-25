@@ -65,8 +65,8 @@ def analysis_report():
 
 
 @router.get("/analysis/items")
-def analysis_items(category: str = "", min_importance: int = 0, q: str = "", limit: int = 100):
-    return {"items": analyze.items(category=category, min_importance=min_importance, q=q, limit=limit)}
+def analysis_items(category: str = "", min_importance: int = 0, q: str = "", work_domain: str = "", limit: int = 100):
+    return {"items": analyze.items(category=category, min_importance=min_importance, q=q, work_domain=work_domain, limit=limit)}
 
 
 @router.post("/analysis/extract-accounts")
@@ -88,3 +88,13 @@ def analysis_extract_contracts():
 @router.get("/analysis/contracts")
 def analysis_contracts(q: str = "", kind: str = "", limit: int = 500):
     return {"items": analyze.contracts(q=q, kind=kind, limit=limit), "summary": analyze.contracts_summary()}
+
+
+@router.post("/analysis/work-profile")
+def analysis_work_profile_build():
+    return analyze.build_work_profile()
+
+
+@router.get("/analysis/work-profile")
+def analysis_work_profile():
+    return analyze.get_work_profile()

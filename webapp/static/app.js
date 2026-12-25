@@ -30,7 +30,7 @@ const state = {
   archive: {
     status: null, loaded: false, folder: '', q: '', messages: null, detail: null,
     filters: { class: '', onlyErrors: false, hideEmpty: true },
-    analysis: { status: null, report: null, loaded: false, view: 'report', category: '', minImportance: 0, items: null, accounts: null, accountsSummary: null, contracts: null, contractsSummary: null },
+    analysis: { status: null, report: null, loaded: false, view: 'report', category: '', minImportance: 0, items: null, accounts: null, accountsSummary: null, contracts: null, contractsSummary: null, workDomain: false },
   },
   sync: { running: false, status: null },
   live: { enabled: false, source: null },
@@ -2377,7 +2377,7 @@ async function loadArchiveAnalysisItems() {
   const a = state.archive.analysis;
   const q = state.archive.q || '';
   try {
-    const data = await api(`/api/archive/analysis/items?category=${encodeURIComponent(a.category || '')}&min_importance=${Number(a.minImportance || 0)}&q=${encodeURIComponent(q)}&limit=100`);
+    const data = await api(`/api/archive/analysis/items?category=${encodeURIComponent(a.category || '')}&min_importance=${Number(a.minImportance || 0)}&q=${encodeURIComponent(q)}&work_domain=${a.workDomain ? '1' : ''}&limit=100`);
     a.items = data.items || [];
   } catch (error) {
     a.items = [];
@@ -2430,8 +2430,8 @@ function renderArchiveAnalysis() {
   ].map(([v, label]) => `<button type="button" class="seg${a.view === v ? ' active' : ''}" data-aview="${v}">${label}</button>`).join('');
 
   let body = '';
-  if (a.category) {
-    body = renderArchiveAnalysisItems(a.items || [], 'Нет писем по выбранной категории.');
+  if (a.category || a.workDomain) {
+    body = renderArchiveAnalysisItems(a.items || [], a.workDomain ? 'Нет рабочих писем.' : 'Нет писем по выбранной категории.');
   } else if (a.view === 'important') body = renderArchiveAnalysisItems(report.important || [], 'Нет важных писем (importance >= 7).');
   else if (a.view === 'registrations') body = renderArchiveAnalysisRegs(report.registrations || []);
   else if (a.view === 'accounts') body = renderArchiveAccounts(a.accounts || [], a.accountsSummary);
@@ -2440,7 +2440,8 @@ function renderArchiveAnalysis() {
   else if (a.view === 'people') body = renderArchiveAnalysisPeople(report.top_people || []);
   else body = renderArchiveAnalysisReport(report);
 
-  const catFilter = a.category ? `<div class="archive-analysis-filter">Фильтр: <b>${ARCHIVE_CAT_LABELS[a.category] || a.category}</b> <span class="muted">${(a.items || []).length} писем</span> <button class="btn btn-ghost btn-sm" id="archive-cat-clear" type="button">Сбросить</button></div>` : '';
+  const workBtn = `<button class="btn btn-ghost btn-sm ${a.workDomain ? 'active' : ''}" id="archive-work-filter" type="button">${a.workDomain ? '✓ ' : ''}Только рабочие (albion.su)</button>`;
+  const catFilter = (a.category || a.workDomain) ? `<div class="archive-analysis-filter">${a.category ? `Фильтр: <b>${ARCHIVE_CAT_LABELS[a.category] || a.category}</b>` : ''} ${a.workDomain ? '<b>Рабочие домены albion.su</b>' : ''} <span class="muted">${(a.items || []).length} писем</span> <button class="btn btn-ghost btn-sm" id="archive-cat-clear" type="button">Сбросить</button></div>` : `<div class="archive-analysis-filter">${workBtn}</div>`;
 
   return `<div class="archive-analysis">
     ${head}
@@ -3284,7 +3285,15 @@ function bindEvents() {
       }
       if (event.target.closest('#archive-cat-clear')) {
         state.archive.analysis.category = '';
-        loadArchiveAnalysisItems().then(() => { if (state.archive.status) renderArchive(state.archive.status); });
+        state.archive.analysis.workDomain = false;
+        state.archive.analysis.items = null;
+        if (state.archive.status) renderArchive(state.archive.status);
+        return;
+      }
+      if (event.target.closest('#archive-work-filter')) {
+        state.archive.analysis.workDomain = !state.archive.analysis.workDomain;
+        state.archive.analysis.category = '';
+        loadArchiveAnalysisItems();
         return;
       }
       const catBtn = event.target.closest('[data-cat]');

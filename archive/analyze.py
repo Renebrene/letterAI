@@ -103,6 +103,7 @@ BANK_DOMAINS = ("sberbank.ru", "tinkoff.ru", "vtb.ru", "psbank.ru", "alfabank.ru
                 "gazprombank.ru", "raiffeisen.ru", "ingos.ru", "vtbins.ru",
                 "ofd.yandex.ru", "1-ofd.ru", "yamoney.ru", "roscollekt")
 OWNER_DOMAINS = ("albion.su", "bk.ru", "albion-tour.ru")
+WORK_DOMAINS = ("albion.su", "albion-tour.ru", "donpac.ru")
 SPAM_DOMAINS = ("beeline.ru", "schoolofmotion.com", "audiohero.com", "bandcamp.com",
                 "zenonline.ru", "radioairplay", "spasibosb.ru")
 
@@ -226,6 +227,7 @@ def _classify(row: dict) -> dict:
         "delivery": False,
         "security": False,
         "work": False,
+        "work_domain": False,
         "personal": False,
         "urgent": False,
         "document": False,
@@ -239,11 +241,14 @@ def _classify(row: dict) -> dict:
     local = from_email.split("@")[0] if "@" in from_email else ""
     role_sender = bool(ROLE_LOCAL.match(local))
     owner_domain = any(domain == d or domain.endswith("." + d) for d in OWNER_DOMAINS)
+    work_domain = any(domain == d or domain.endswith("." + d) for d in WORK_DOMAINS)
     gov_domain = any(domain == d or domain.endswith("." + d) for d in GOV_DOMAINS)
     bank_domain = any(domain == d or domain.endswith("." + d) for d in BANK_DOMAINS)
     promo = (bool(unsub) or _has(subject, RX_PROMO)
              or any(domain == d or d in domain for d in SPAM_DOMAINS))
     confirm_link = bool(RX_CONFIRM_LINK.search(text[:8000]))
+    if work_domain:
+        flags["work_domain"] = True
 
     reg_strong = _has(subject, RX_REG_STRONG) or confirm_link
     if (reg_strong and not owner_domain and not promo
@@ -349,7 +354,7 @@ def _classify(row: dict) -> dict:
         category = "delivery"
     elif flags["personal"] and not owner_domain and not role_sender:
         category = "personal"
-    elif flags["work"] or owner_domain:
+    elif flags["work"] or work_domain or owner_domain:
         category = "work"
     elif flags["personal"]:
         category = "personal"
@@ -520,7 +525,7 @@ def report() -> dict:
     }
 
 
-def items(category: str = "", min_importance: int = 0, q: str = "", limit: int = 100) -> list[dict]:
+def items(category: str = "", min_importance: int = 0, q: str = "", work_domain: str = "", limit: int = 100) -> list[dict]:
     init_db()
     where = ["1=1"]
     params = []
@@ -530,6 +535,9 @@ def items(category: str = "", min_importance: int = 0, q: str = "", limit: int =
     if min_importance:
         where.append("a.importance>=?")
         params.append(int(min_importance))
+    if work_domain:
+        # фильтр рабочих доменов (albion.su / albion-tour.ru / donpac.ru)
+        where.append("(lower(m.from_email) LIKE '%@albion.su' OR lower(m.from_email) LIKE '%@albion-tour.ru' OR lower(m.from_email) LIKE '%@donpac.ru')")
     if q:
         like = f"%{q}%"
         where.append("(m.subject LIKE ? OR m.from_email LIKE ? OR m.body_text LIKE ? OR a.reason LIKE ?)")
@@ -769,4 +777,72 @@ def contracts_summary() -> dict:
         by_kind = [dict(r) for r in conn.execute("SELECT kind, COUNT(*) n FROM archive_contracts GROUP BY kind ORDER BY n DESC").fetchall()]
         top = [dict(r) for r in conn.execute("SELECT counterparty, domain, COUNT(*) n, MAX(event_date) last_date FROM archive_contracts GROUP BY domain ORDER BY n DESC LIMIT 50").fetchall()]
     return {"total": total, "by_kind": by_kind, "top_domains": top}
+
+def build_work_profile() -> dict:
+    """Строит профиль рабочих писем по доменам albion.su / albion-tour.ru / donpac.ru."""
+    init_db()
+    with db.get_conn() as conn:
+        rows = conn.execute("""
+            SELECT m.from_email, m.from_name, m.subject, m.body_text, m.has_attachments,
+                   m.folder, a.category, a.flags, a.importance, a.entities
+            FROM messages m
+            LEFT JOIN message_analysis a ON a.message_id = m.id
+            WHERE lower(m.from_email) LIKE '%@albion.su'
+               OR lower(m.from_email) LIKE '%@albion-tour.ru'
+               OR lower(m.from_email) LIKE '%@donpac.ru'
+        """).fetchall()
+        total = len(rows)
+        by_sender = {}
+        by_category = {}
+        words = {}
+        att = 0
+        examples = []
+        for row in rows:
+            r = dict(row)
+            email = (r.get("from_email") or "").lower()
+            by_sender[email] = by_sender.get(email, 0) + 1
+            cat = r.get("category") or "unknown"
+            by_category[cat] = by_category.get(cat, 0) + 1
+            if r.get("has_attachments"):
+                att += 1
+            subj = (r.get("subject") or "")
+            for w in re.findall(r"[а-яёa-z]{4,}", subj.lower()):
+                if w in ("письмо","это","если","или","при","для","как","что","все","вам","нас","про","его","еще","ещё","уже","под","над","без"):
+                    continue
+                words[w] = words.get(w, 0) + 1
+            if len(examples) < 20:
+                examples.append({"from": email, "subject": subj[:120], "category": cat})
+        top_words = sorted(words.items(), key=lambda x: x[1], reverse=True)[:40]
+        profile = {
+            "domains": list(WORK_DOMAINS),
+            "total_messages": total,
+            "with_attachments": att,
+            "attachment_rate": round(att / total, 4) if total else 0,
+            "top_senders": sorted(by_sender.items(), key=lambda x: x[1], reverse=True)[:30],
+            "categories": sorted(by_category.items(), key=lambda x: x[1], reverse=True),
+            "top_subject_words": top_words,
+            "examples": examples,
+            "rules": [
+                "from_email domain in albion.su / albion-tour.ru / donpac.ru => work_domain=true",
+                "category defaults to work unless stronger signal (security/registration/finance) applies",
+                "частые темы: макеты, разбивки, согласования, ролики, визитки, печать, размещение, монтаж",
+            ],
+        }
+        conn.execute(
+            "INSERT INTO sync_state(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("work_profile_json", json.dumps(profile, ensure_ascii=False)),
+        )
+        conn.commit()
+    return profile
+
+
+def get_work_profile() -> dict:
+    init_db()
+    raw = db.state_get("work_profile_json")
+    if not raw:
+        return build_work_profile()
+    try:
+        return json.loads(raw)
+    except Exception:
+        return build_work_profile()
 
