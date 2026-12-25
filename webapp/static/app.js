@@ -30,6 +30,7 @@ const state = {
   archive: {
     status: null, loaded: false, folder: '', q: '', messages: null, detail: null,
     filters: { class: '', onlyErrors: false, hideEmpty: true },
+    analysis: { status: null, report: null, loaded: false, view: 'report', category: '', minImportance: 0, items: null },
   },
   sync: { running: false, status: null },
   live: { enabled: false, source: null },
@@ -2201,6 +2202,7 @@ function renderArchive(status) {
       </div>
       <div class="archive-root">Куда: <code>${status.root || '—'}</code></div>
     </div>
+    ${renderArchiveAnalysis()}
     <div class="archive-folders">
       ${rows || `<div class="loading-line">${allFolders.length ? 'Все папки скрыты фильтром' : 'Папки ещё не просканированы'}</div>`}
     </div>
@@ -2315,6 +2317,207 @@ async function archiveAction(path, successText) {
   }
 }
 
+/* ---------- «Архив»: анализ (rule-based, локально) ---------- */
+const ARCHIVE_CAT_LABELS = {
+  work: 'Работа', contract: 'Договоры/акты', finance: 'Финансы', travel: 'Поездки/полисы',
+  other: 'Прочее', delivery: 'Доставка', personal: 'Личное', newsletter: 'Рассылки/шум',
+  registration: 'Регистрации', government: 'Госуслуги/налоги', security: 'Безопасность',
+};
+const ARCHIVE_CAT_CLASS = {
+  work: 'gray', contract: 'blue', finance: 'green', travel: 'blue', other: 'gray',
+  delivery: 'gray', personal: 'amber', newsletter: 'gray', registration: 'violet',
+  government: 'red', security: 'red',
+};
+
+async function loadArchiveAnalysis() {
+  try {
+    const [status, report] = await Promise.all([
+      api('/api/archive/analysis/status'),
+      api('/api/archive/analysis/report'),
+    ]);
+    state.archive.analysis.status = status;
+    state.archive.analysis.report = report;
+    state.archive.analysis.loaded = true;
+    if (status && status.running) pollArchiveAnalysis();
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+  if (state.archive.status && state.view === 'archive') renderArchive(state.archive.status);
+}
+
+async function startArchiveAnalysis(force = false) {
+  try {
+    const data = await api(`/api/archive/analysis/start?force=${force ? 'true' : 'false'}`, { method: 'POST' });
+    toast(data.message || 'Анализ запущен', data.ok ? 'success' : 'error');
+    if (data.ok) {
+      pollArchiveAnalysis();
+    }
+  } catch (error) {
+    toast(error.message || String(error), 'error');
+  }
+}
+
+async function pollArchiveAnalysis() {
+  const tick = async () => {
+    try {
+      const status = await api('/api/archive/analysis/status');
+      state.archive.analysis.status = status;
+      if (state.view === 'archive' && state.archive.status) renderArchive(state.archive.status);
+      if (status.running) {
+        setTimeout(tick, 1500);
+      } else {
+        await loadArchiveAnalysis();
+      }
+    } catch (_) { /* тихо */ }
+  };
+  tick();
+}
+
+async function loadArchiveAnalysisItems() {
+  const a = state.archive.analysis;
+  const q = state.archive.q || '';
+  try {
+    const data = await api(`/api/archive/analysis/items?category=${encodeURIComponent(a.category || '')}&min_importance=${Number(a.minImportance || 0)}&q=${encodeURIComponent(q)}&limit=100`);
+    a.items = data.items || [];
+  } catch (error) {
+    a.items = [];
+    toast(error.message || String(error), 'error');
+  }
+  if (state.archive.status && state.view === 'archive') renderArchive(state.archive.status);
+}
+
+function renderArchiveAnalysis() {
+  const a = state.archive.analysis;
+  const st = a.status;
+  const report = a.report;
+  if (!st) {
+    return `<div class="archive-analysis"><div class="loading-line">Анализ ещё не загружен</div></div>`;
+  }
+  const running = st.running;
+  const analyzed = Number(st.analyzed || (report && report.total_analyzed) || 0);
+  const total = Number(st.messages_total || 0);
+  const pct = total ? Math.min(100, Math.round((analyzed / total) * 100)) : 0;
+  const head = `
+    <div class="archive-analysis-head">
+      <div>
+        <h3>Изучение архива <span class="count">${analyzed}/${total || '—'}</span></h3>
+        <div class="archive-analysis-sub">${running ? (st.message || 'Анализ…') : (analyzed ? 'Локальный rule-based разбор: категории, важность, регистрации, риски.' : 'Анализ ещё не запускался. Работает локально, без LLM и сети.')}</div>
+      </div>
+      <div class="archive-analysis-actions">
+        <button class="btn btn-sm" id="archive-analysis-run" type="button"${running ? ' disabled' : ''}>${analyzed ? 'Обновить анализ' : 'Запустить анализ'}</button>
+        <button class="btn btn-sm btn-ghost" id="archive-analysis-refresh" type="button">Обновить отчёт</button>
+      </div>
+    </div>
+    ${running ? `<div class="archive-bar big"><span class="archive-bar-fill" style="width:${pct}%"></span></div>
+      <div class="archive-progress-text"><strong>${pct}%</strong> · ${st.message || ''}</div>` : ''}`;
+
+  if (!report || !report.total_analyzed) {
+    return `<div class="archive-analysis">${head}</div>`;
+  }
+
+  const cats = (report.categories || []).map((c) => {
+    const label = ARCHIVE_CAT_LABELS[c.category] || c.category;
+    const cls = ARCHIVE_CAT_CLASS[c.category] || 'gray';
+    const active = a.category === c.category ? ' active' : '';
+    return `<button type="button" class="archive-cat-chip ${cls}${active}" data-cat="${c.category}">
+      <b>${c.n}</b> ${label} <small>ср. ${c.avg_imp}</small>
+    </button>`;
+  }).join('');
+
+  const viewBtns = [
+    ['report', 'Отчёт'], ['important', 'Важное'], ['registrations', 'Регистрации'], ['sensitive', 'Чувствительное'], ['people', 'Люди']
+  ].map(([v, label]) => `<button type="button" class="seg${a.view === v ? ' active' : ''}" data-aview="${v}">${label}</button>`).join('');
+
+  let body = '';
+  if (a.category) {
+    body = renderArchiveAnalysisItems(a.items || [], 'Нет писем по выбранной категории.');
+  } else if (a.view === 'important') body = renderArchiveAnalysisItems(report.important || [], 'Нет важных писем (importance >= 7).');
+  else if (a.view === 'registrations') body = renderArchiveAnalysisRegs(report.registrations || []);
+  else if (a.view === 'sensitive') body = renderArchiveAnalysisItems(report.sensitive || [], 'Чувствительных писем не найдено.');
+  else if (a.view === 'people') body = renderArchiveAnalysisPeople(report.top_people || []);
+  else body = renderArchiveAnalysisReport(report);
+
+  const catFilter = a.category ? `<div class="archive-analysis-filter">Фильтр: <b>${ARCHIVE_CAT_LABELS[a.category] || a.category}</b> <span class="muted">${(a.items || []).length} писем</span> <button class="btn btn-ghost btn-sm" id="archive-cat-clear" type="button">Сбросить</button></div>` : '';
+
+  return `<div class="archive-analysis">
+    ${head}
+    <div class="archive-analysis-cats">${cats}</div>
+    ${catFilter}
+    <div class="segmented archive-analysis-views">${viewBtns}</div>
+    ${body}
+  </div>`;
+}
+
+function renderArchiveAnalysisReport(report) {
+  const years = (report.years || []).map((y) => `
+    <div class="archive-year-row">
+      <span class="archive-year">${y.y}</span>
+      <span class="archive-year-n">${y.n} писем</span>
+      <span class="archive-year-imp">${y.important_n || 0} важных</span>
+    </div>`).join('');
+  const important = (report.important || []).slice(0, 8);
+  const regs = (report.registrations || []).slice(0, 6);
+  return `
+    <div class="archive-report-grid">
+      <div class="archive-report-block">
+        <h4>По годам</h4>
+        <div class="archive-years">${years || '<div class="muted">Нет данных</div>'}</div>
+      </div>
+      <div class="archive-report-block">
+        <h4>Важное (топ)</h4>
+        ${renderArchiveAnalysisItems(important, 'Нет данных', true)}
+      </div>
+      <div class="archive-report-block">
+        <h4>Регистрации / аккаунты</h4>
+        ${renderArchiveAnalysisRegs(regs, true)}
+      </div>
+    </div>`;
+}
+
+function renderArchiveAnalysisItems(items, emptyText, compact = false) {
+  if (!items.length) return `<div class="loading-line">${emptyText}</div>`;
+  return `<div class="archive-analysis-list ${compact ? 'compact' : ''}">${items.map((item) => {
+    const cat = ARCHIVE_CAT_LABELS[item.category] || item.category || '';
+    const imp = Number(item.importance || 0);
+    const impCls = imp >= 8 ? 'red' : imp >= 6 ? 'amber' : 'gray';
+    return `<div class="archive-msg archive-analysis-item" data-id="${item.id}">
+      <span class="archive-msg-date">${String(item.date_iso || '').slice(0, 10)}</span>
+      <span class="archive-badge ${impCls}">${imp}</span>
+      <span class="archive-badge ${ARCHIVE_CAT_CLASS[item.category] || 'gray'}">${cat}</span>
+      <span class="archive-msg-from">${item.from_name || item.from_email || ''}</span>
+      <span class="archive-msg-subject">${item.subject || '(без темы)'}</span>
+      <span class="archive-msg-snippet">${item.reason || item.snippet || ''}</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderArchiveAnalysisRegs(items, compact = false) {
+  if (!items.length) return `<div class="loading-line">Регистраций не найдено.</div>`;
+  return `<div class="archive-analysis-list ${compact ? 'compact' : ''}">${items.map((item) => {
+    const ent = item.entities || {};
+    const links = (ent.confirm_links || []).slice(0, 1).map((u) => `<span class="archive-reg-link" title="${u.replace(/"/g,'&quot;')}">ссылка</span>`).join('');
+    return `<div class="archive-msg archive-analysis-item" data-id="${item.id}">
+      <span class="archive-msg-date">${String(item.date_iso || '').slice(0, 10)}</span>
+      <span class="archive-badge violet">регистрация</span>
+      <span class="archive-msg-from">${item.from_email || ''}</span>
+      <span class="archive-msg-subject">${item.subject || '(без темы)'}</span>
+      <span class="archive-msg-snippet">${item.reason || ''} ${links}</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderArchiveAnalysisPeople(items) {
+  if (!items.length) return `<div class="loading-line">Нет данных.</div>`;
+  return `<div class="archive-people">${items.map((p) => `
+    <div class="archive-person">
+      <span class="archive-person-name">${p.name || p.email || ''}</span>
+      <span class="archive-person-email">${p.email || ''}</span>
+      <span class="archive-person-n">${p.n} писем</span>
+      <span class="archive-person-imp">${p.important_n || 0} важных</span>
+      <span class="archive-person-last">${String(p.last_date || '').slice(0, 10)}</span>
+    </div>`).join('')}</div>`;
+}
+
 /* ---------- navigation & events ---------- */
 function switchView(view) {
   state.view = view;
@@ -2339,6 +2542,7 @@ function switchView(view) {
   if (view === 'archive') {
     loadArchive();
     if (state.archive.messages === null) loadArchiveMessages();
+    if (!state.archive.analysis.loaded) loadArchiveAnalysis();
   }
   scheduleUiStateSave();
 }
@@ -2958,6 +3162,13 @@ function bindEvents() {
   $('#notify-btn').addEventListener('click', toggleNotifications);
   $('#archive-start').addEventListener('click', () => archiveAction('/api/archive/sync', 'Загрузка запущена'));
   $('#archive-backfill').addEventListener('click', () => archiveAction('/api/archive/backfill', 'Докачка запущена'));
+  $('#archive-analyze').addEventListener('click', () => {
+    if (state.archive.analysis && state.archive.analysis.status && state.archive.analysis.status.running) {
+      toast('Анализ уже идёт', 'info');
+      return;
+    }
+    startArchiveAnalysis(false);
+  });
   $('#archive-stop').addEventListener('click', () => archiveAction('/api/archive/stop', 'Остановка запрошена'));
   const archiveApplyFilters = () => {
     const cls = $('#archive-filter-class');
@@ -2981,6 +3192,33 @@ function bindEvents() {
       if (event.target.closest('#archive-preview-reset')) {
         state.archive.folder = '';
         loadArchiveMessages();
+        return;
+      }
+      if (event.target.closest('#archive-analysis-run')) {
+        startArchiveAnalysis(state.archive.analysis.loaded && Number((state.archive.analysis.report || {}).total_analyzed || 0) > 0);
+        return;
+      }
+      if (event.target.closest('#archive-analysis-refresh')) {
+        loadArchiveAnalysis();
+        return;
+      }
+      if (event.target.closest('#archive-cat-clear')) {
+        state.archive.analysis.category = '';
+        loadArchiveAnalysisItems().then(() => { if (state.archive.status) renderArchive(state.archive.status); });
+        return;
+      }
+      const catBtn = event.target.closest('[data-cat]');
+      if (catBtn) {
+        const cat = catBtn.dataset.cat || '';
+        state.archive.analysis.category = state.archive.analysis.category === cat ? '' : cat;
+        state.archive.analysis.view = 'report';
+        loadArchiveAnalysisItems();
+        return;
+      }
+      const aview = event.target.closest('[data-aview]');
+      if (aview) {
+        state.archive.analysis.view = aview.dataset.aview;
+        if (state.archive.status) renderArchive(state.archive.status);
         return;
       }
       const msgRow = event.target.closest('.archive-msg[data-id]');
