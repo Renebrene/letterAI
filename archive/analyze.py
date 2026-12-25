@@ -585,13 +585,14 @@ def extract_accounts(limit: int = 200000) -> dict:
                    m.to_addrs, a.category, a.flags, a.entities, a.reason
             FROM message_analysis a
             JOIN messages m ON m.id = a.message_id
-            WHERE a.category IN ('registration','security','government')
+            WHERE a.category IN ('registration','security')
                OR json_extract(a.flags,'$.registration')=1
                OR json_extract(a.flags,'$.password')=1
             ORDER BY m.date_iso DESC
             LIMIT ?
         ''', (limit,)).fetchall()
         inserted = 0
+        promo_rx = re.compile(r"скидк|акци[яи]|распродаж|промокод|кэшбэк|cashback|розыгрыш|выигра|подборк|итоги года|новост|дайджест|вебинар|курс(?:ы)?\s+по|план обучения", re.I)
         for row in rows:
             r = dict(row)
             flags = _j(r.get("flags"))
@@ -602,6 +603,15 @@ def extract_accounts(limit: int = 200000) -> dict:
             links = entities.get("confirm_links") or []
             link = links[0] if links else ""
             kind = _account_kind(subject, body)
+            cat = r.get("category") or ""
+            is_reg = bool(flags.get("registration")) or bool(link)
+            is_pwd = bool(flags.get("password"))
+            is_sec = cat == "security"
+            # отсекаем промо/новости, которые случайно попали по слабым флагам
+            if (not is_reg and not is_pwd and not is_sec):
+                continue
+            if promo_rx.search(subject) and not (is_pwd or link or "подтвержд" in subject.lower() or "verify" in subject.lower() or "confirm" in subject.lower()):
+                continue
             email_used = ""
             to_addrs = (r.get("to_addrs") or "").lower()
             for cand in re.findall(r'[\w.+-]+@[\w.-]+\.\w+', to_addrs):
