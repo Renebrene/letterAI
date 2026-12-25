@@ -67,7 +67,7 @@ RX_CONTRACT = _rx(_cw(r"договор") + r"|" + _cw(r"акт[аеуов]*") + 
 RX_GOV = _rx(r"госуслуг|налоговая|\bфнс\b|\bгибдд\b|\bпфр\b|соцфонд|росреестр|"
              r"\bпристав|\bштраф\b|судебн|госпошлин|налогов(?:ое|ый)\s+уведомлен")
 RX_TRAVEL = _rx(r"\bбилет[аыов]*\b|\bрейс\b|\bбронь\b|\bбронирован|\bотел[ьяе]\b|"
-                r"гостиниц|страхов(?:ой|ка|ание|ого)\s+полис|\bполис\b|авиабилет|check-?in")
+                r"гостиниц|страхов(?:ой|ка|ание|ого)\s+полис|\bполис\b|авиабилет|\bcheck[- ]in\b")
 RX_DELIVERY = _rx(r"доставк|посылк|отслеживан|трек-?номер|\bсдэк\b|\bcdek\b|самовывоз|"
                   r"заказ\s*(?:№|#|N)\s*[\w-]+")
 RX_SECURITY = _rx(r"подозрительн\w*\s+вход|новый\s+вход|взлом|заблокирован|"
@@ -353,7 +353,7 @@ def _classify(row: dict) -> dict:
         category = "finance"
     elif promo and not owner_domain:
         category = "newsletter"
-    elif flags["travel"]:
+    elif flags["travel"] and not (flags["work"] and owner_domain):
         category = "travel"
     elif flags["delivery"]:
         category = "delivery"
