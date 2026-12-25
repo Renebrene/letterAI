@@ -338,9 +338,14 @@ def _classify(row: dict) -> dict:
     # --- категория: приоритет осмысленных сигналов над упоминаниями в шапках/футерах ---
     # Рабочие домены (albion.su / albion-tour.ru / donpac.ru) — всегда "work",
     # чтобы не попадали в поездки/финансы/рассылки и др. папки.
+    is_reply_like = bool(re.match(r"\s*(re|fw|fwd|ответ|пересл)\b", subject or "", re.I)) or bool((row.get("in_reply_to") or "").strip())
+    work_reply = owner_domain and (is_sent or is_reply_like) and (flags["work"] or work_domain or "альбион" in (subject or "").lower())
     if work_domain:
         category = "work"
         reasons.append("рабочий домен")
+    elif work_reply:
+        category = "work"
+        reasons.append("ответ/рабочая переписка")
     elif flags["security"] and not promo:
         category = "security"
     elif flags["registration"]:
@@ -423,7 +428,7 @@ def _run() -> None:
                 rows = conn.execute(
                     """
                     SELECT m.id, m.folder, m.subject, m.body_text, m.from_email, m.from_name,
-                           m.has_attachments, m.list_unsubscribe, m.is_sent, m.date_iso,
+                           m.has_attachments, m.list_unsubscribe, m.is_sent, m.date_iso, m.in_reply_to,
                            f.folder_class
                     FROM messages m
                     LEFT JOIN folders f ON f.name = m.folder
