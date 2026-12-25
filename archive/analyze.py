@@ -336,7 +336,12 @@ def _classify(row: dict) -> dict:
         reasons.append("возможны платёжные данные")
 
     # --- категория: приоритет осмысленных сигналов над упоминаниями в шапках/футерах ---
-    if flags["security"] and not promo:
+    # Рабочие домены (albion.su / albion-tour.ru / donpac.ru) — всегда "work",
+    # чтобы не попадали в поездки/финансы/рассылки и др. папки.
+    if work_domain:
+        category = "work"
+        reasons.append("рабочий домен")
+    elif flags["security"] and not promo:
         category = "security"
     elif flags["registration"]:
         category = "registration"
@@ -354,7 +359,7 @@ def _classify(row: dict) -> dict:
         category = "delivery"
     elif flags["personal"] and not owner_domain and not role_sender:
         category = "personal"
-    elif flags["work"] or work_domain or owner_domain:
+    elif flags["work"] or owner_domain:
         category = "work"
     elif flags["personal"]:
         category = "personal"
@@ -628,6 +633,9 @@ def extract_accounts(limit: int = 200000) -> dict:
             link = links[0] if links else ""
             kind = _account_kind(subject, body)
             cat = r.get("category") or ""
+            is_work = any(domain == d or domain.endswith('.'+d) for d in WORK_DOMAINS)
+            if is_work:
+                continue
             is_reg = bool(flags.get("registration")) or bool(link)
             is_pwd = bool(flags.get("password"))
             is_sec = cat == "security"
@@ -719,13 +727,17 @@ def extract_contracts(limit: int = 200000) -> dict:
             ref = refs[0] if refs else ""
             cat = r.get("category") or ""
             is_owner = any(domain == d or domain.endswith('.'+d) for d in owner_domains)
+            is_work = any(domain == d or domain.endswith('.'+d) for d in WORK_DOMAINS)
             is_travel_domain = any(domain == d or domain.endswith('.'+d) for d in travel_domains)
+            # Рабочие письма (albion.su и др.) не должны попадать в поездки/договоры/оплаты.
+            if is_work:
+                continue
             strong_contract = bool(flags.get("contract")) and (bool(ref) or bool(amount) or bool(re.search(r'договор|акт|счет|счёт|смет|накладн|оферт', subject, re.I)))
             strong_finance = bool(flags.get("finance")) and (bool(amount) or bool(ref) or bool(re.search(r'счет|счёт|оплат|платеж|платёж|чек|квитанц|invoice', subject, re.I)))
             strong_travel = bool(flags.get("travel")) and (is_travel_domain or bool(re.search(r'билет|брон|полис|страхов|отел|hotel|booking|check-?in', subject, re.I)))
             if not (strong_contract or strong_finance or strong_travel):
                 continue
-            # внутренние рабочие переписки без явных реквизитов не тащим
+            # внутренние переписки без явных реквизитов не тащим
             if is_owner and not (amount or ref):
                 continue
             if cat == "travel" or flags.get("travel"):
