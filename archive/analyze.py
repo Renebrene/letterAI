@@ -179,6 +179,22 @@ def init_db() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_aa_domain ON archive_accounts(domain);
         CREATE INDEX IF NOT EXISTS idx_aa_msg ON archive_accounts(message_id);
+
+        CREATE TABLE IF NOT EXISTS archive_contracts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          kind TEXT NOT NULL DEFAULT '',
+          counterparty TEXT NOT NULL DEFAULT '',
+          domain TEXT NOT NULL DEFAULT '',
+          subject TEXT NOT NULL DEFAULT '',
+          event_date TEXT NOT NULL DEFAULT '',
+          amount TEXT NOT NULL DEFAULT '',
+          ref TEXT NOT NULL DEFAULT '',
+          message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+          evidence TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_ac_domain ON archive_contracts(domain);
+        CREATE INDEX IF NOT EXISTS idx_ac_msg ON archive_contracts(message_id);
         """)
         conn.commit()
 
@@ -664,4 +680,82 @@ def accounts_summary() -> dict:
         by_kind = [dict(r) for r in conn.execute(
             "SELECT kind, COUNT(*) n FROM archive_accounts GROUP BY kind ORDER BY n DESC").fetchall()]
     return {"total": total, "by_domain": by_domain, "by_kind": by_kind}
+
+def extract_contracts(limit: int = 200000) -> dict:
+    init_db()
+    with db.get_conn() as conn:
+        conn.execute("DELETE FROM archive_contracts")
+        rows = conn.execute("""
+            SELECT m.id, m.date_iso, m.from_email, m.from_name, m.subject, m.body_text,
+                   a.category, a.flags, a.entities, a.reason
+            FROM message_analysis a
+            JOIN messages m ON m.id = a.message_id
+            WHERE a.category IN ('contract','finance','travel')
+               OR json_extract(a.flags,'$.contract')=1
+               OR json_extract(a.flags,'$.finance')=1
+            ORDER BY a.importance DESC, m.date_iso DESC
+            LIMIT ?
+        """, (limit,)).fetchall()
+        inserted = 0
+        for row in rows:
+            r = dict(row)
+            flags = _j(r.get("flags"))
+            entities = _j(r.get("entities"))
+            domain = (entities.get("domain") or (r.get("from_email") or "").split("@")[-1] or "").lower()
+            subject = r.get("subject") or ""
+            amounts = entities.get("amounts") or []
+            refs = entities.get("refs") or []
+            dates = entities.get("dates") or []
+            amount = amounts[0] if amounts else ""
+            ref = refs[0] if refs else ""
+            cat = r.get("category") or ""
+            if cat == "travel" or flags.get("travel"):
+                kind = "поездка/полис"
+            elif cat == "contract" or flags.get("contract"):
+                kind = "договор/акт/смета"
+            else:
+                kind = "оплата/счёт"
+            counterparty = (r.get("from_name") or "").strip() or domain
+            evidence = (r.get("reason") or "")[:300]
+            conn.execute(
+                """INSERT INTO archive_contracts
+                   (kind, counterparty, domain, subject, event_date, amount, ref, message_id, evidence)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (kind, counterparty[:120], domain, subject[:300], (r.get("date_iso") or "")[:19], str(amount)[:80], str(ref)[:120], r["id"], evidence)
+            )
+            inserted += 1
+        conn.commit()
+    return {"ok": True, "contracts": inserted}
+
+
+def contracts(limit: int = 500, q: str = "", kind: str = "") -> list[dict]:
+    init_db()
+    where = ["1=1"]
+    params = []
+    if kind:
+        where.append("kind=?"); params.append(kind)
+    if q:
+        like = f"%{q}%"
+        where.append("(subject LIKE ? OR counterparty LIKE ? OR domain LIKE ? OR amount LIKE ? OR ref LIKE ? OR evidence LIKE ?)")
+        params.extend([like, like, like, like, like, like])
+    params.append(max(1, min(int(limit or 500), 2000)))
+    with db.get_conn() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS archive_contracts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT '', counterparty TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', amount TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', message_id INTEGER, evidence TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))")
+        rows = conn.execute(
+            f"""SELECT id, kind, counterparty, domain, subject, event_date, amount, ref, message_id, evidence
+                FROM archive_contracts WHERE {' AND '.join(where)}
+                ORDER BY event_date DESC, id DESC LIMIT ?""",
+            params
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def contracts_summary() -> dict:
+    init_db()
+    with db.get_conn() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS archive_contracts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT '', counterparty TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', amount TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', message_id INTEGER, evidence TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))")
+        total = conn.execute("SELECT COUNT(*) n FROM archive_contracts").fetchone()["n"]
+        by_kind = [dict(r) for r in conn.execute("SELECT kind, COUNT(*) n FROM archive_contracts GROUP BY kind ORDER BY n DESC").fetchall()]
+        top = [dict(r) for r in conn.execute("SELECT counterparty, domain, COUNT(*) n, MAX(event_date) last_date FROM archive_contracts GROUP BY domain ORDER BY n DESC LIMIT 50").fetchall()]
+    return {"total": total, "by_kind": by_kind, "top_domains": top}
 

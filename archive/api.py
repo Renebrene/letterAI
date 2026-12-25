@@ -78,3 +78,13 @@ def analysis_extract_accounts():
 @router.get("/analysis/accounts")
 def analysis_accounts(q: str = "", limit: int = 500):
     return {"items": analyze.accounts(q=q, limit=limit), "summary": analyze.accounts_summary()}
+
+
+@router.post("/analysis/extract-contracts")
+def analysis_extract_contracts():
+    return analyze.extract_contracts()
+
+
+@router.get("/analysis/contracts")
+def analysis_contracts(q: str = "", kind: str = "", limit: int = 500):
+    return {"items": analyze.contracts(q=q, kind=kind, limit=limit), "summary": analyze.contracts_summary()}

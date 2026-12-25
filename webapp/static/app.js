@@ -30,7 +30,7 @@ const state = {
   archive: {
     status: null, loaded: false, folder: '', q: '', messages: null, detail: null,
     filters: { class: '', onlyErrors: false, hideEmpty: true },
-    analysis: { status: null, report: null, loaded: false, view: 'report', category: '', minImportance: 0, items: null, accounts: null, accountsSummary: null },
+    analysis: { status: null, report: null, loaded: false, view: 'report', category: '', minImportance: 0, items: null, accounts: null, accountsSummary: null, contracts: null, contractsSummary: null },
   },
   sync: { running: false, status: null },
   live: { enabled: false, source: null },
@@ -2425,7 +2425,7 @@ function renderArchiveAnalysis() {
   }).join('');
 
   const viewBtns = [
-    ['report', 'Отчёт'], ['important', 'Важное'], ['registrations', 'Регистрации'], ['accounts', 'Аккаунты'], ['sensitive', 'Чувствительное'], ['people', 'Люди']
+    ['report', 'Отчёт'], ['important', 'Важное'], ['registrations', 'Регистрации'], ['accounts', 'Аккаунты'], ['contracts', 'Договоры/оплаты'], ['sensitive', 'Чувствительное'], ['people', 'Люди']
   ].map(([v, label]) => `<button type="button" class="seg${a.view === v ? ' active' : ''}" data-aview="${v}">${label}</button>`).join('');
 
   let body = '';
@@ -2434,6 +2434,7 @@ function renderArchiveAnalysis() {
   } else if (a.view === 'important') body = renderArchiveAnalysisItems(report.important || [], 'Нет важных писем (importance >= 7).');
   else if (a.view === 'registrations') body = renderArchiveAnalysisRegs(report.registrations || []);
   else if (a.view === 'accounts') body = renderArchiveAccounts(a.accounts || [], a.accountsSummary);
+  else if (a.view === 'contracts') body = renderArchiveContracts(a.contracts || [], a.contractsSummary);
   else if (a.view === 'sensitive') body = renderArchiveAnalysisItems(report.sensitive || [], 'Чувствительных писем не найдено.');
   else if (a.view === 'people') body = renderArchiveAnalysisPeople(report.top_people || []);
   else body = renderArchiveAnalysisReport(report);
@@ -2541,6 +2542,36 @@ function renderArchiveAccounts(items, summary) {
       <span class="archive-badge violet">${a.kind || 'аккаунт'}</span>
       <span class="archive-msg-from">${a.service || a.domain || ''}</span>
       <span class="archive-msg-subject">${a.email_used || ''}</span>
+      <span class="archive-msg-snippet">${a.subject || ''}</span>
+    </div>`).join('');
+  return `<div class="archive-accounts">
+    <div class="archive-chips">${kinds}</div>
+    <div class="archive-analysis-list">${rows}</div>
+  </div>`;
+}
+
+async function loadArchiveContracts() {
+  try {
+    const data = await api('/api/archive/analysis/contracts?limit=300');
+    state.archive.analysis.contracts = data.items || [];
+    state.archive.analysis.contractsSummary = data.summary || null;
+  } catch (error) {
+    state.archive.analysis.contracts = [];
+    toast(error.message || String(error), 'error');
+  }
+  if (state.archive.status && state.view === 'archive') renderArchive(state.archive.status);
+}
+
+function renderArchiveContracts(items, summary) {
+  if (!items) return `<div class="loading-line"><span class="spinner"></span>Загрузка реестра договоров/оплат…</div>`;
+  if (!items.length) return `<div class="loading-line">Записей не найдено.</div>`;
+  const kinds = (summary?.by_kind || []).map((k) => `<span class="archive-chip"><b>${k.n}</b>${k.kind || ''}</span>`).join('');
+  const rows = items.slice(0, 200).map((a) => `
+    <div class="archive-msg archive-account-row" data-id="${a.message_id || ''}">
+      <span class="archive-msg-date">${String(a.event_date || '').slice(0, 10)}</span>
+      <span class="archive-badge blue">${a.kind || ''}</span>
+      <span class="archive-msg-from">${a.counterparty || a.domain || ''}</span>
+      <span class="archive-msg-subject">${a.amount || a.ref || ''}</span>
       <span class="archive-msg-snippet">${a.subject || ''}</span>
     </div>`).join('');
   return `<div class="archive-accounts">
@@ -3250,6 +3281,7 @@ function bindEvents() {
       if (aview) {
         state.archive.analysis.view = aview.dataset.aview;
         if (aview.dataset.aview === 'accounts' && !state.archive.analysis.accounts) loadArchiveAccounts();
+        if (aview.dataset.aview === 'contracts' && !state.archive.analysis.contracts) loadArchiveContracts();
         if (state.archive.status) renderArchive(state.archive.status);
         return;
       }
