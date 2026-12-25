@@ -2406,6 +2406,7 @@ function renderArchiveAnalysis() {
       <div class="archive-analysis-actions">
         <button class="btn btn-sm" id="archive-analysis-run" type="button"${running ? ' disabled' : ''}>${analyzed ? 'Обновить анализ' : 'Запустить анализ'}</button>
         <button class="btn btn-sm btn-ghost" id="archive-analysis-refresh" type="button">Обновить отчёт</button>
+        <button class="btn btn-sm btn-ghost" id="archive-extract-registries" type="button">Переизвлечь реестры</button>
       </div>
     </div>
     ${running ? `<div class="archive-bar big"><span class="archive-bar-fill" style="width:${pct}%"></span></div>
@@ -3262,6 +3263,23 @@ function bindEvents() {
       }
       if (event.target.closest('#archive-analysis-refresh')) {
         loadArchiveAnalysis();
+        return;
+      }
+      if (event.target.closest('#archive-extract-registries')) {
+        (async () => {
+          try {
+            toast('Извлекаю реестры…', 'info');
+            const [a, c] = await Promise.all([
+              api('/api/archive/analysis/extract-accounts', { method: 'POST' }),
+              api('/api/archive/analysis/extract-contracts', { method: 'POST' }),
+            ]);
+            toast(`Реестры обновлены: аккаунты ${a.accounts || 0}, договоры/оплаты ${c.contracts || 0}`, 'success');
+            state.archive.analysis.accounts = null;
+            state.archive.analysis.contracts = null;
+            if (state.archive.analysis.view === 'accounts') loadArchiveAccounts();
+            if (state.archive.analysis.view === 'contracts') loadArchiveContracts();
+          } catch (e) { toast(e.message || String(e), 'error'); }
+        })();
         return;
       }
       if (event.target.closest('#archive-cat-clear')) {
